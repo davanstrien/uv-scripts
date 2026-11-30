@@ -126,7 +126,7 @@
       "evidence": "english-only"
     },
     "support": "unsupported",
-    "support_note": "Broken (2026-09-23): the DocTags-to-markdown converter is a stub, so rows are raw DocTags."
+    "support_note": "Broken (2026-09-23): the DocTags-to-markdown converter is a stub, so rows are raw DocTags. Superseded by granite-docling-v2-saturate.py and granite-docling-v2-bucket.py."
   },
   "surya-ocr.py": {
     "model_id": "datalab-to/surya-ocr-2",
@@ -655,6 +655,86 @@
     },
     "support": "legacy",
     "support_note": "Nanonets-OCR-s; use nanonets-ocr2.py."
+  },
+  "granite-docling-v2-saturate.py": {
+    "model_id": "ibm-granite/granite-docling-v2-2b",
+    "params": "2.5B (2.7B with MTP heads)",
+    "backend": "saturate (in-job vllm serve + saturate pump)",
+    "task": "ocr | selective tasks (ocr, table, formula, picture, code, layout, detailed)",
+    "output": "markdown (via docling-core) + raw DocLang XML with 512x512 boxes; --save-json adds DoclingDocument JSON",
+    "license": "apache-2.0",
+    "notes": "Succeeds SmolDocling-256M and Granite-Docling-258M. Card reports 96.5% pooled content 1-NED across 9 benchmarks (16,205 pages, scored against DocLang-converted ground truth). Uses built-in 3-token MTP speculative decoding (--model-impl transformers, --speculative-config mtp). Temporarily installs vLLM nightly wheel + transformers==5.23.0 on the default uv image until a stable vLLM release includes Granite Docling V2. Does not run the 500M sibling's client-side density router.",
+    "languages": {
+      "evidence": "named-list",
+      "count": 12,
+      "named": [
+        "en",
+        "zh",
+        "ja",
+        "ko",
+        "ar",
+        "de",
+        "es",
+        "fr",
+        "it",
+        "nl",
+        "pl",
+        "pt"
+      ],
+      "notes": "12 declared in card metadata; card body also highlights Hindi, Russian, mixed zh-en and handwriting (no per-language scores)."
+    },
+    "support": "core",
+    "jobs": {
+      "flavor": "a10g-small",
+      "timeout": "4h",
+      "env": {
+        "VLLM_USE_FLASHINFER_SAMPLER": "0",
+        "VLLM_USE_DEEP_GEMM": "0"
+      },
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
+  },
+  "granite-docling-v2-bucket.py": {
+    "model_id": "ibm-granite/granite-docling-v2-2b",
+    "params": "2.5B (2.7B with MTP heads)",
+    "backend": "saturate.Engine (in-job vllm serve) + async page queue",
+    "task": "ocr | selective tasks (ocr, table, formula, picture, code, layout, detailed)",
+    "output": "one .md per image/PDF page in an output bucket or dir; --formats adds .json (DoclingDocument), .html, .doclang sidecars",
+    "license": "apache-2.0",
+    "notes": "Bucket/PDF sibling of granite-docling-v2-saturate.py: reads hf://buckets/... URLs via bucketbag v0.3.1 (no mount) or directories, renders PDFs with pypdfium2 at 144 DPI in parallel, and streams pages concurrently into vllm serve (with MTP speculative decoding). Resume-by-skip with per-PDF .complete markers.",
+    "languages": {
+      "evidence": "named-list",
+      "count": 12,
+      "named": [
+        "en",
+        "zh",
+        "ja",
+        "ko",
+        "ar",
+        "de",
+        "es",
+        "fr",
+        "it",
+        "nl",
+        "pl",
+        "pt"
+      ],
+      "notes": "12 declared in card metadata; card body also highlights Hindi, Russian, mixed zh-en and handwriting (no per-language scores)."
+    },
+    "support": "core",
+    "jobs": {
+      "flavor": "a10g-small",
+      "timeout": "4h",
+      "env": {
+        "VLLM_USE_FLASHINFER_SAMPLER": "0",
+        "VLLM_USE_DEEP_GEMM": "0"
+      },
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
   },
   "dots-mocr.py": {
     "model_id": "dots-studio/dots.mocr",

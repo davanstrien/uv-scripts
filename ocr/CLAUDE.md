@@ -413,6 +413,21 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 
 ## Change log
 
+- **2026-11-30** — added `granite-docling-v2-saturate.py` and `granite-docling-v2-bucket.py` (`core`) for
+  `ibm-granite/granite-docling-v2-2b` (2.5B; 2.7B with MTP heads; Apache-2.0) and pointed broken
+  `smoldocling-ocr.py` to them. Both run `vllm serve` via `saturate==0.3.4` (`Engine`, `--model-impl
+  transformers`, 3-token MTP speculative decoding, `skip_special_tokens=False`, 4 API servers when
+  `CPU_CORES >= 12`), convert DocLang via `docling-core` `DocLangDocDeserializer`, and keep `raw` DocLang
+  plus optional `DoclingDocument` JSON. Temporary pin: `vllm` nightly (`wheels.vllm.ai/nightly`,
+  `0.34.1rc1.dev*`) + `transformers==5.23.0` on the default uv image (with `[tool.hf-jobs].env` setting
+  `VLLM_USE_FLASHINFER_SAMPLER=0` and `VLLM_USE_DEEP_GEMM=0`); drop the nightly index once Granite Docling V2
+  lands in a stable vLLM release. Does not run the 500M sibling's client-side density router. Smoke-tested on
+  HF Jobs: `granite-docling-v2-saturate.py` flagless on `a10g-small` (`uv-scripts/ocr-demo`, `--save-json`):
+  7/7 ok, 0 errors, 0 parse errors, 83.5% MTP acceptance (3.50 mean acceptance length), 541 tok/s peak gen,
+  card + parquet verified; `granite-docling-v2-bucket.py` on `a10g-large` (`hf://buckets/uv-scripts/ocr-demo/demo`
+  via `bucketbag`, `--formats md json`): 7/7 PDF pages in 19.2 s inference (190.6 s incl. boot), 0 errors,
+  0 parse warnings.
+
 - **2026-11-24** — added `ocria-nano.py` (experimental) for `llamaindex/OCRia-nano-1` (8.1M params,
   CPU only, OCRia-nano-1 Model License = modified OpenRAIL-M). The model has no standalone inference
   script: it runs inside LiteParse (`liteparse>=2.21.0`, the first release with `liteparse.models`), one
