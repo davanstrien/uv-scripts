@@ -127,7 +127,7 @@ VALID_TASKS = ("ocr", "table", "formula", "picture", "code", "layout", "detailed
 #   SERVING.md); use 4 API server processes only when CPU_CORES >= 12 so small flavors
 #   (a10g-small, l4x1) keep memory and CPU for page preparation.
 SERVING = {
-    "model": DEFAULT_MODEL,
+    "model": "ibm-granite/granite-docling-v2-2b",
     "context": 32768,
     "serve_args": [
         "--model-impl", "transformers",
@@ -345,8 +345,19 @@ def main() -> None:
     )
     args = ap.parse_args()
 
-    if args.max_tokens < 1 or args.max_tokens > SERVING["context"]:
-        ap.error(f"--max-tokens must be between 1 and {SERVING['context']}")
+    user_serve_args = shlex.split(args.serve_args) if args.serve_args else []
+    try:
+        context = int(flag_value(user_serve_args, "--max-model-len") or SERVING["context"])
+    except ValueError:
+        ap.error("--max-model-len in --serve-args must be a whole number of tokens")
+    if context < 1:
+        ap.error("--max-model-len in --serve-args must be 1 or more")
+    if args.max_tokens < 1 or args.max_tokens > context:
+        ap.error(f"--max-tokens must be between 1 and {context}")
+    if args.limit is not None and args.limit < 1:
+        ap.error("--max-samples / --limit must be 1 or more")
+    if args.prepare_workers is not None and args.prepare_workers < 1:
+        ap.error("--prepare-workers must be 1 or more")
     if args.window != "auto":
         try:
             if int(args.window) < 1:
@@ -440,7 +451,6 @@ def main() -> None:
 
     cores = container_cpus()
     workers = args.prepare_workers if args.prepare_workers is not None else cores
-    user_serve_args = shlex.split(args.serve_args) if args.serve_args else []
 
     extra = [
         "--max-model-len",

@@ -703,7 +703,7 @@
     "task": "ocr | selective tasks (ocr, table, formula, picture, code, layout, detailed)",
     "output": "one .md per image/PDF page in an output bucket or dir; --formats adds .json (DoclingDocument), .html, .doclang sidecars",
     "license": "apache-2.0",
-    "notes": "Bucket/PDF sibling of granite-docling-v2-saturate.py: reads hf://buckets/... URLs via bucketbag v0.3.1 (no mount) or directories, renders PDFs with pypdfium2 at 144 DPI in parallel, and streams pages concurrently into vllm serve (with MTP speculative decoding). Resume-by-skip with per-PDF .complete markers.",
+    "notes": "Bucket/PDF sibling of granite-docling-v2-saturate.py: reads hf://buckets/... URLs via bucketbag v0.3.1 (no mount) or directories, renders PDFs with pypdfium2 at 144 DPI in parallel, and streams pages concurrently into vllm serve (with MTP speculative decoding). Resume-by-skip with per-PDF, per-format .complete.<fmt> markers.",
     "languages": {
       "evidence": "named-list",
       "count": 12,

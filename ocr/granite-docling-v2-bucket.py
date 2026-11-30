@@ -49,7 +49,7 @@ Input:                          Output (default --formats md):
   /input/report.pdf       ->      /output/report/page_001.md
   (3 pages)                       /output/report/page_002.md
                                   /output/report/page_003.md
-                                  /output/report/.complete
+                                  /output/report/.complete.md
   /input/sub/photo.jpg    ->      /output/sub/photo.md
 
 Pass `--formats md json` (or `html`, `doclang`, `all`) to write sidecars with full
@@ -57,7 +57,7 @@ DoclingDocument structure and bounding boxes next to each `.md` at no extra GPU 
 
 Pages that already have all requested outputs are skipped, so re-running resumes a stopped
 run. A page that fails writes nothing and is retried on the next run. A PDF gets a
-`.complete` marker once every page has been written.
+per-format `.complete.<fmt>` marker once every page has been written for that format.
 
 Examples:
 
@@ -94,10 +94,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import html
 import importlib.metadata
 import io
 import json
 import logging
+import multiprocessing
 import os
 import shlex
 import sys
@@ -105,20 +107,15 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import httpx
 
 # Env guards for the bare uv image (no nvcc): also declared in [tool.hf-jobs].env for Jobs,
 # and set here so local `uv run` works identically.
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
-
-import httpx
-import pypdfium2 as pdfium
-import torch
-from bucketbag import batched_files, iter_keys, put_files
-from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
-from PIL import Image
-from saturate import Engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -137,7 +134,7 @@ BUCKET_SCHEME = "hf://buckets/"
 #   skip_special_tokens False, pdf_dpi 144: ibm-granite/granite-docling-v2-2b README, verbatim.
 # - pages_per_gib / api_servers: house sizing (see lighton-ocr3-saturate.py and SERVING.md).
 SERVING = {
-    "model": DEFAULT_MODEL,
+    "model": "ibm-granite/granite-docling-v2-2b",
     "context": 32768,
     "serve_args": [
         "--model-impl", "transformers",
@@ -173,6 +170,8 @@ class RenderedPage:
 
 
 def check_cuda_availability() -> None:
+    import torch
+
     if not torch.cuda.is_available():
         logger.error("CUDA is not available. This script requires a GPU.")
         sys.exit(1)
@@ -251,6 +250,8 @@ def is_input_file(rel: str) -> bool:
 def list_inputs(source: str, include: str | None, limit: int | None) -> list[str]:
     rels: list[str] = []
     if is_bucket(source):
+        from bucketbag import iter_keys
+
         url, prefix = as_bucket_dir(source)
         keys = iter_keys(url, prefix=prefix, include=f"{prefix}{include}" if include else None)
         candidates = (k[len(prefix):] for k in keys)
@@ -268,6 +269,8 @@ def list_inputs(source: str, include: str | None, limit: int | None) -> list[str
 
 def list_outputs(dest: str) -> set[str]:
     if is_bucket(dest):
+        from bucketbag import iter_keys
+
         url, prefix = as_bucket_dir(dest)
         return {k[len(prefix):] for k in iter_keys(url, prefix=prefix)}
     root = Path(dest)
@@ -279,17 +282,25 @@ def page_stem(rel: str, page_num: int | None = None) -> str:
     return f"{stem}/page_{page_num:03d}" if page_num is not None else stem
 
 
-def marker_rel(rel: str) -> str:
-    return f"{Path(rel).with_suffix('')}/.complete"
+def marker_rel(rel: str, fmt: str) -> str:
+    return f"{Path(rel).with_suffix('')}/.complete.{fmt}"
+
+
+def marker_pairs(rels: list[str], formats: set[str]) -> list[tuple[str, str]]:
+    return [(marker_rel(rel, fmt), "ok\n") for rel in rels for fmt in sorted(formats)]
 
 
 def page_done(stem: str, existing: set[str], formats: set[str]) -> bool:
     return all(f"{stem}.{fmt}" in existing for fmt in formats)
 
 
+def pdf_done(rel: str, existing: set[str], formats: set[str]) -> bool:
+    return all(marker_rel(rel, fmt) in existing for fmt in formats)
+
+
 def file_done(rel: str, existing: set[str], formats: set[str]) -> bool:
     if rel.lower().endswith(".pdf"):
-        return marker_rel(rel) in existing
+        return pdf_done(rel, existing, formats)
     return page_done(page_stem(rel), existing, formats)
 
 
@@ -311,6 +322,8 @@ def iter_local_batches(source: str, rels: list[str], n: int):
         for i in range(0, len(rels), n):
             yield [(rel, Path(source) / rel) for rel in rels[i : i + n]]
         return
+    from bucketbag import batched_files
+
     url, prefix = as_bucket_dir(source)
     keys = [prefix + rel for rel in rels]
     for batch in batched_files(url, keys=keys, n=n, prefetch=2):
@@ -321,6 +334,8 @@ def write_outputs(dest: str, pairs: list[tuple[str, str]]) -> None:
     if not pairs:
         return
     if is_bucket(dest):
+        from bucketbag import put_files
+
         url, prefix = as_bucket_dir(dest)
         put_files([(prefix + rel, content) for rel, content in pairs], url)
         return
@@ -332,9 +347,26 @@ def write_outputs(dest: str, pairs: list[tuple[str, str]]) -> None:
         tmp.replace(path)
 
 
+def write_outputs_with_retry(dest: str, pairs: list[tuple[str, str]], attempts: int = 3) -> None:
+    if not pairs:
+        return
+    for attempt in range(attempts):
+        try:
+            write_outputs(dest, pairs)
+            return
+        except Exception:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(1.0 * (2**attempt))
+
+
 def render_page_worker(path_str: str, is_pdf: bool, page_num: int | None, dpi: int) -> str:
-    """Runs in ProcessPoolExecutor: renders one PDF page or opens an image as base64 PNG."""
+    """Runs in spawned ProcessPoolExecutor: renders one PDF page or opens an image as base64 PNG."""
+    from PIL import Image
+
     if is_pdf:
+        import pypdfium2 as pdfium
+
         pdf = pdfium.PdfDocument(path_str)
         try:
             page = pdf[(page_num or 1) - 1]
@@ -372,6 +404,8 @@ def convert_page_outputs(
     doc = None
 
     if formats & {"md", "json", "html"}:
+        from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
+
         try:
             doc = DocLangDocDeserializer().deserialize_str(raw_doclang)
         except Exception as exc:
@@ -382,7 +416,11 @@ def convert_page_outputs(
         text = doc.export_to_markdown() if doc is not None else f"<!-- doclang parse error -->\n{raw_doclang}"
         pairs.append((f"{stem}.md", text))
     if "html" in formats:
-        text = doc.export_to_html() if doc is not None else f"<!-- doclang parse error -->\n<pre>{raw_doclang}</pre>"
+        text = (
+            doc.export_to_html()
+            if doc is not None
+            else f"<!-- doclang parse error -->\n<pre>{html.escape(raw_doclang)}</pre>"
+        )
         pairs.append((f"{stem}.html", text))
     if "json" in formats:
         payload = doc.export_to_dict() if doc is not None else {"parse_error": True, "raw": raw_doclang}
@@ -418,6 +456,8 @@ async def process_file_batch(
 
     for rel, path in batch:
         if rel.lower().endswith(".pdf"):
+            import pypdfium2 as pdfium
+
             try:
                 pdf = pdfium.PdfDocument(str(path))
                 num_pages = len(pdf)
@@ -443,16 +483,17 @@ async def process_file_batch(
             tasks.append(PageTask(rel=rel, path=path, is_pdf=False, page_num=None, out_stem=stem))
 
     if marker_only_pdfs:
-        write_outputs(dest, [(marker_rel(rel), "ok\n") for rel in marker_only_pdfs])
+        await asyncio.to_thread(write_outputs_with_retry, dest, marker_pairs(marker_only_pdfs, formats))
 
     if not tasks:
-        return {"pages_ok": 0, "pages_failed": 0, "parse_errors": 0, "open_errors": open_errors}
+        return {"pages_ok": 0, "pages_failed": 0, "parse_errors": 0, "open_errors": open_errors, "completion_tokens": 0}
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[RenderedPage | None] = asyncio.Queue(maxsize=concurrency * 2)
     write_buffer: list[tuple[str, str]] = []
     completed_pdfs: list[str] = []
     write_lock = asyncio.Lock()
+    upload_lock = asyncio.Lock()
 
     counts = {
         "pages_ok": 0,
@@ -463,17 +504,34 @@ async def process_file_batch(
     }
 
     async def flush_writes(force: bool = False) -> None:
-        async with write_lock:
-            if not force and len(write_buffer) < upload_batch_size:
-                return
-            pairs = list(write_buffer)
-            write_buffer.clear()
-            markers = list(completed_pdfs)
-            completed_pdfs.clear()
-        if pairs:
-            await asyncio.to_thread(write_outputs, dest, pairs)
-        if markers:
-            await asyncio.to_thread(write_outputs, dest, [(marker_rel(r), "ok\n") for r in markers])
+        # Serialize uploads so a PDF's .complete.<fmt> marker can never be written before
+        # an earlier batch of that PDF's page outputs finishes uploading. Non-forced callers
+        # skip when an upload is already active so workers keep feeding vLLM.
+        if not force and upload_lock.locked():
+            return
+        async with upload_lock:
+            async with write_lock:
+                if not force and len(write_buffer) < upload_batch_size:
+                    return
+                pairs = list(write_buffer)
+                write_buffer.clear()
+                markers = list(completed_pdfs)
+                completed_pdfs.clear()
+            if pairs:
+                try:
+                    await asyncio.to_thread(write_outputs_with_retry, dest, pairs)
+                except Exception:
+                    async with write_lock:
+                        write_buffer[:0] = pairs
+                        completed_pdfs[:0] = markers
+                    raise
+            if markers:
+                try:
+                    await asyncio.to_thread(write_outputs_with_retry, dest, marker_pairs(markers, formats))
+                except Exception:
+                    async with write_lock:
+                        completed_pdfs[:0] = markers
+                    raise
 
     async def producer() -> None:
         pending: set[asyncio.Task[Any]] = set()
@@ -550,10 +608,17 @@ async def process_file_batch(
                 queue.task_done()
                 return
             try:
-                raw, c_tok = await infer_one(item)
-                pairs, had_parse_err = await asyncio.to_thread(
-                    convert_page_outputs, item.task.out_stem, raw, formats
-                )
+                try:
+                    raw, c_tok = await infer_one(item)
+                    pairs, had_parse_err = await asyncio.to_thread(
+                        convert_page_outputs, item.task.out_stem, raw, formats
+                    )
+                except Exception as exc:
+                    logger.error("Inference failed for %s: %s", item.task.out_stem, exc)
+                    counts["pages_failed"] += 1
+                    if item.task.is_pdf:
+                        pdf_failed.add(item.task.rel)
+                    continue
                 counts["pages_ok"] += 1
                 counts["completion_tokens"] += c_tok
                 if had_parse_err:
@@ -564,19 +629,26 @@ async def process_file_batch(
                         pdf_remaining[item.task.rel] -= 1
                         if pdf_remaining[item.task.rel] == 0 and item.task.rel not in pdf_failed:
                             completed_pdfs.append(item.task.rel)
-                await flush_writes(force=False)
-            except Exception as exc:
-                logger.error("Inference failed for %s: %s", item.task.out_stem, exc)
-                counts["pages_failed"] += 1
-                if item.task.is_pdf:
-                    pdf_failed.add(item.task.rel)
+                try:
+                    await flush_writes(force=False)
+                except Exception as exc:
+                    # Failed pairs/markers were restored to the buffer; the next flush or final
+                    # force=True flush will retry (and fail the batch if uploads remain broken).
+                    logger.warning("Batch upload failed (will retry): %s", exc)
             finally:
                 queue.task_done()
 
     prod = asyncio.create_task(producer())
     workers = [asyncio.create_task(worker()) for _ in range(concurrency)]
-    await prod
-    await asyncio.gather(*workers)
+    try:
+        await prod
+        await asyncio.gather(*workers)
+    except BaseException:
+        prod.cancel()
+        for w in workers:
+            w.cancel()
+        await asyncio.gather(prod, *workers, return_exceptions=True)
+        raise
     await flush_writes(force=True)
     return counts
 
@@ -639,13 +711,17 @@ async def run_async(args: argparse.Namespace) -> None:
         render_workers,
     )
 
+    import httpx
+    from saturate import Engine
+
     totals = {"pages_ok": 0, "pages_failed": 0, "parse_errors": 0, "open_errors": 0, "completion_tokens": 0}
     limits = httpx.Limits(max_connections=concurrency + 16, max_keepalive_connections=concurrency + 16)
     timeout = httpx.Timeout(connect=30.0, read=600.0, write=60.0, pool=60.0)
+    mp_ctx = multiprocessing.get_context("spawn")
 
     with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
         t_infer = time.time()
-        with ProcessPoolExecutor(max_workers=render_workers) as pool:
+        with ProcessPoolExecutor(max_workers=render_workers, mp_context=mp_ctx) as pool:
             async with httpx.AsyncClient(limits=limits, timeout=timeout) as client:
                 total_batches = (len(todo) + args.file_batch_size - 1) // args.file_batch_size
                 for batch_idx, batch in enumerate(iter_local_batches(args.input, todo, args.file_batch_size), 1):
@@ -789,10 +865,27 @@ def main() -> None:
     ap.add_argument("--verbose", action="store_true", help="Log resolved package versions")
     args = ap.parse_args()
 
+    user_serve_args = shlex.split(args.serve_args) if args.serve_args else []
+    try:
+        context = int(flag_value(user_serve_args, "--max-model-len") or SERVING["context"])
+    except ValueError:
+        ap.error("--max-model-len in --serve-args must be a whole number of tokens")
+    if context < 1:
+        ap.error("--max-model-len in --serve-args must be 1 or more")
+    if args.max_tokens < 1 or args.max_tokens > context:
+        ap.error(f"--max-tokens must be between 1 and {context}")
     if args.max_samples is not None and args.max_samples < 1:
         ap.error("--max-samples must be 1 or more")
-    if args.max_tokens < 1 or args.max_tokens > SERVING["context"]:
-        ap.error(f"--max-tokens must be between 1 and {SERVING['context']}")
+    if args.pdf_dpi < 1:
+        ap.error("--pdf-dpi must be 1 or more")
+    if args.concurrency is not None and args.concurrency < 1:
+        ap.error("--concurrency must be 1 or more")
+    if args.render_workers is not None and args.render_workers < 1:
+        ap.error("--render-workers must be 1 or more")
+    if args.file_batch_size < 1:
+        ap.error("--file-batch-size must be 1 or more")
+    if args.upload_batch_size < 1:
+        ap.error("--upload-batch-size must be 1 or more")
 
     asyncio.run(run_async(args))
 
