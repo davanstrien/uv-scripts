@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.10,<3.15"
 # dependencies = [
-#     "saturate[hf]==0.3.0",
+#     "saturate[hf]==0.3.4",
 #     "pillow>=10",
 # ]
 #

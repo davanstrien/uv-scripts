@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.0",
+#     "saturate[hf]==0.3.4",
 #     "pillow>=10",
 #     # LightOn's official client, pinned to a commit (not on PyPI). Used for its page
 #     # resize, grounding parser and dollar-delimiter repair so outputs match upstream.
