@@ -15,7 +15,9 @@
 #
 # [[tool.uv.index]]
 # name = "vllm-nightly"
-# url = "https://wheels.vllm.ai/nightly"
+# # Pinned commit index (v0.34.1rc1.dev394+g74fe4c1b3, both x86_64 and aarch64):
+# # the floating /nightly pointer can temporarily ship aarch64-only wheels.
+# url = "https://wheels.vllm.ai/74fe4c1b3d441352da098039a868f12a49529ee4"
 # explicit = true
 #
 # [tool.uv.sources]
@@ -60,7 +62,8 @@ Selective extraction (tables and formulas only):
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-saturate.py \\
       <input-dataset> <output-dataset> --tasks table formula
 
-Output: the output repo holds `data/part-*.parquet` with rows
+Output: the output dataset (`data/part-*.parquet`) or fsspec/bucket URI (`hf://buckets/...`)
+holds `part-*.parquet` with rows
 `{id, error, markdown, raw, docling_json, parse_error, finish_reason, model, prompt_tokens,
 completion_tokens}` keyed by the input row id (`--id-column`, or
 `<repo>:<config>:<split>:<000000000>` by default). `raw` keeps the untouched DocLang output
@@ -104,6 +107,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.metadata
 import io
 import json
 import os
@@ -274,14 +278,48 @@ def write_card(args: argparse.Namespace) -> None:
     card.push_to_hub(args.output_dataset)
 
 
+def parse_shard(spec: str) -> tuple[int, int]:
+    """Parse RANK/WORLD shard spec (e.g. '0/4') with 0 <= rank < world."""
+    rank_s, sep, world_s = spec.partition("/")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"--shard must be RANK/WORLD (e.g. 0/4), got {spec!r}")
+    try:
+        rank, world = int(rank_s), int(world_s)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"--shard must be integer RANK/WORLD, got {spec!r}") from exc
+    if world < 1 or not 0 <= rank < world:
+        raise argparse.ArgumentTypeError(f"--shard must satisfy 0 <= rank < world, got {spec!r}")
+    return rank, world
+
+
+def log_runtime_versions() -> None:
+    """Log resolved package versions to stderr for reproducibility (especially nightly vLLM)."""
+    pkgs = ("vllm", "transformers", "docling-core", "saturate")
+    parts = []
+    for pkg in pkgs:
+        try:
+            parts.append(f"{pkg}=={importlib.metadata.version(pkg)}")
+        except importlib.metadata.PackageNotFoundError:
+            parts.append(f"{pkg}=<missing>")
+    print("runtime: " + " ".join(parts), file=sys.stderr, flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Granite Docling V2 batch OCR via saturate")
     ap.add_argument("input_dataset", help="Input dataset repo id (rows with an image column)")
-    ap.add_argument("output_dataset", help="Output dataset repo id (created private if missing)")
+    ap.add_argument(
+        "output_dataset",
+        help="Output dataset repo id (created private if missing) or fsspec/bucket URI (e.g. hf://buckets/...)",
+    )
     ap.add_argument(
         "--model",
         default=DEFAULT_MODEL,
         help="Model repo id (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--model-revision",
+        default=None,
+        help="Pin the model revision served by vLLM (passed as vllm serve --revision)",
     )
     ap.add_argument(
         "--tasks",
@@ -299,9 +337,21 @@ def main() -> None:
     ap.add_argument("--config", default=None, help="Dataset config name")
     ap.add_argument("--split", default="train", help="Dataset split to read (default: train)")
     ap.add_argument(
+        "--revision",
+        default=None,
+        help="Pin the input dataset revision (commit SHA, tag, or branch)",
+    )
+    ap.add_argument(
         "--id-column",
         default=None,
         help="Column to use as row id (default: split-index ids)",
+    )
+    ap.add_argument(
+        "--shard",
+        type=parse_shard,
+        default=(0, 1),
+        metavar="RANK/WORLD",
+        help="Strided shard selection (e.g. 0/4) for multi-Job fan-out",
     )
     ap.add_argument(
         "--max-samples",
@@ -365,10 +415,14 @@ def main() -> None:
         except ValueError:
             ap.error("--window must be 'auto' or a positive integer")
 
+    if args.model_revision and flag_value(user_serve_args, "--revision") is not None:
+        ap.error("pass --model-revision or --revision in --serve-args, not both")
+
     check_cuda_availability()
+    log_runtime_versions()
 
     import pyarrow as pa
-    from saturate import Auto, Engine, Fixed, dataset_rows, pump
+    from saturate import Auto, Engine, Fixed, dataset_rows, pump, shard_select
 
     prompt = build_prompt(args.tasks)
 
@@ -379,14 +433,18 @@ def main() -> None:
     else:
         ids = args.id_column
 
+    rank, world = args.shard
     rows = dataset_rows(
         args.input_dataset,
         config=args.config,
         split=args.split,
         columns=[args.image_column],
         ids=ids,
+        revision=args.revision,
         limit=args.limit,
     )
+    if world > 1:
+        rows = shard_select(rows, rank=rank, world=world)
 
     def to_request(row: dict) -> dict:
         png = page_png(row[args.image_column])
@@ -421,7 +479,10 @@ def main() -> None:
     ])
 
     def parse(row: dict, body: dict) -> dict:
-        choice = body["choices"][0]
+        choices = body.get("choices") or []
+        if not choices:
+            raise ValueError(f"no choices in response: {body!r}")
+        choice = choices[0]
         raw = choice["message"].get("content") or ""
         markdown, doc_json, parse_error = parse_doclang(raw, args.save_json)
         usage = body.get("usage") or {}
@@ -457,13 +518,17 @@ def main() -> None:
         str(SERVING["context"]),
         *SERVING["serve_args"],
         *([] if args.no_mtp else SERVING["mtp_args"]),
+        *(["--revision", args.model_revision] if args.model_revision else []),
         *user_serve_args,
     ]
     if cores >= SERVING["api_servers_min_cores"] and flag_value(extra, "--api-server-count") is None:
         extra += ["--api-server-count", str(SERVING["api_servers"])]
         print(f"server: --api-server-count {SERVING['api_servers']} ({cores} CPU cores)", file=sys.stderr)
 
-    output = f"hf://datasets/{args.output_dataset}/data"
+    is_repo_id = bool(re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output_dataset)) and not os.path.exists(
+        args.output_dataset
+    )
+    output = f"hf://datasets/{args.output_dataset}/data" if is_repo_id else args.output_dataset
     with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
         stats = pump(
             rows,
@@ -474,14 +539,16 @@ def main() -> None:
             window=window,
             prepare_workers=workers,
             retry_errors=args.retry_errors,
+            shard=(rank, world),
             schema=schema,
         )
         print("GRANITE_DOCLING_V2_SATURATE " + stats.to_json(), flush=True)
 
-    write_card(args)
+    if is_repo_id and rank == 0:
+        write_card(args)
+    dest = f"https://huggingface.co/datasets/{args.output_dataset}" if is_repo_id else output
     print(
-        f"https://huggingface.co/datasets/{args.output_dataset} "
-        f"({stats.rows_processed} ok, {stats.rows_failed} error rows)",
+        f"{dest} ({stats.rows_processed} ok, {stats.rows_failed} error rows)",
         file=sys.stderr,
     )
 
