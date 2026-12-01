@@ -15,7 +15,9 @@
 #
 # [[tool.uv.index]]
 # name = "vllm-nightly"
-# url = "https://wheels.vllm.ai/nightly"
+# # Pinned commit index (v0.34.1rc1.dev394+g74fe4c1b3, both x86_64 and aarch64):
+# # the floating /nightly pointer can temporarily ship aarch64-only wheels.
+# url = "https://wheels.vllm.ai/74fe4c1b3d441352da098039a868f12a49529ee4"
 # explicit = true
 #
 # [tool.uv.sources]
