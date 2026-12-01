@@ -539,7 +539,7 @@ def main() -> None:
             window=window,
             prepare_workers=workers,
             retry_errors=args.retry_errors,
-            shard=(rank, world) if world > 1 else None,
+            shard=(rank, world),
             schema=schema,
         )
         print("GRANITE_DOCLING_V2_SATURATE " + stats.to_json(), flush=True)
