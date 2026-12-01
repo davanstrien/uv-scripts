@@ -153,6 +153,7 @@ SERVING = {
     "temperature": 0.0,
     "skip_special_tokens": False,
     "pdf_dpi": 144,
+    "longest_edge": 2048,
 }
 
 
@@ -362,7 +363,7 @@ def write_outputs_with_retry(dest: str, pairs: list[tuple[str, str]], attempts: 
             time.sleep(1.0 * (2**attempt))
 
 
-def render_page_worker(path_str: str, is_pdf: bool, page_num: int | None, dpi: int) -> str:
+def render_page_worker(path_str: str, is_pdf: bool, page_num: int | None, dpi: int, longest_edge: int = 0) -> str:
     """Runs in spawned ProcessPoolExecutor: renders one PDF page or opens an image as base64 PNG."""
     from PIL import Image
 
@@ -389,6 +390,9 @@ def render_page_worker(path_str: str, is_pdf: bool, page_num: int | None, dpi: i
             import imagecodecs
 
             img = Image.fromarray(imagecodecs.imread(str(path))).convert("RGB")
+
+    if longest_edge and max(img.size) > longest_edge:
+        img.thumbnail((longest_edge, longest_edge), Image.LANCZOS)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)
@@ -442,6 +446,7 @@ async def process_file_batch(
     prompt: str,
     formats: set[str],
     pdf_dpi: int,
+    longest_edge: int,
     max_tokens: int,
     concurrency: int,
     render_workers: int,
@@ -559,7 +564,7 @@ async def process_file_batch(
             async def _render(item: PageTask = t) -> tuple[PageTask, Any]:
                 try:
                     b64 = await loop.run_in_executor(
-                        pool, render_page_worker, str(item.path), item.is_pdf, item.page_num, pdf_dpi
+                        pool, render_page_worker, str(item.path), item.is_pdf, item.page_num, pdf_dpi, longest_edge
                     )
                     return item, b64
                 except Exception as exc:
@@ -737,6 +742,7 @@ async def run_async(args: argparse.Namespace) -> None:
                         prompt=prompt,
                         formats=formats,
                         pdf_dpi=args.pdf_dpi,
+                        longest_edge=args.longest_edge,
                         max_tokens=args.max_tokens,
                         concurrency=concurrency,
                         render_workers=render_workers,
@@ -807,6 +813,12 @@ def main() -> None:
         type=int,
         default=SERVING["pdf_dpi"],
         help="DPI for PDF page rendering via pypdfium2 (default: %(default)s, per model card)",
+    )
+    ap.add_argument(
+        "--longest-edge",
+        type=int,
+        default=SERVING["longest_edge"],
+        help="Downscale pages wider/taller than N px (never upscales; 0 disables resize; default: %(default)s)",
     )
     ap.add_argument(
         "--include",
@@ -880,6 +892,8 @@ def main() -> None:
         ap.error("--max-samples must be 1 or more")
     if args.pdf_dpi < 1:
         ap.error("--pdf-dpi must be 1 or more")
+    if args.longest_edge < 0:
+        ap.error("--longest-edge must be 0 (no resize) or a positive integer")
     if args.concurrency is not None and args.concurrency < 1:
         ap.error("--concurrency must be 1 or more")
     if args.render_workers is not None and args.render_workers < 1:

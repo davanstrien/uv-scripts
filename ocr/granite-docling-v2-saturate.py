@@ -127,6 +127,11 @@ VALID_TASKS = ("ocr", "table", "formula", "picture", "code", "layout", "detailed
 # Serving starting values for ibm-granite/granite-docling-v2-2b. Per-value provenance:
 # - context 32768, serve_args, mtp_args, temperature 0.0, max_tokens 16384,
 #   skip_special_tokens False: ibm-granite/granite-docling-v2-2b README vLLM section, verbatim.
+# - longest_edge 2048: downscale cap (never upscales; pass --longest-edge 0 to disable).
+#   The card recommends 144 DPI (~1,200-1,800 px for typical book/A4 pages); feeding raw
+#   300-400 DPI scans (>2048 px) triggers 49-tile (12,660-token) dense tiling where the model
+#   silently drops mid-paragraph spans and runs ~3.7x slower on prefill. Capping at 2048 px
+#   lands on the 3x4+1 (3,368-token) grid while preserving small print.
 # - pages_per_gib / api_servers: house saturate sizing (see lighton-ocr3-saturate.py and
 #   SERVING.md); use 4 API server processes only when CPU_CORES >= 12 so small flavors
 #   (a10g-small, l4x1) keep memory and CPU for page preparation.
@@ -141,6 +146,7 @@ SERVING = {
     "mtp_args": [
         "--speculative-config", '{"method": "mtp", "num_speculative_tokens": 3}',
     ],
+    "longest_edge": 2048,
     "pages_per_gib": 6,
     "api_servers": 4,
     "api_servers_min_cores": 12,
@@ -228,9 +234,13 @@ def to_pil(value):
     raise ValueError(f"unsupported image value: {type(value)}")
 
 
-def page_png(value) -> bytes:
-    """Encode RGB page as fast lossless PNG (compress_level=1)."""
+def page_png(value, longest_edge: int = 0) -> bytes:
+    """Encode RGB page as fast lossless PNG (compress_level=1), downscaling if > longest_edge."""
+    from PIL import Image
+
     image = to_pil(value).convert("RGB")
+    if longest_edge and max(image.size) > longest_edge:
+        image.thumbnail((longest_edge, longest_edge), Image.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue()
@@ -368,6 +378,12 @@ def main() -> None:
         help="Output token cap per page (default: %(default)s)",
     )
     ap.add_argument(
+        "--longest-edge",
+        type=int,
+        default=SERVING["longest_edge"],
+        help="Downscale pages wider/taller than N px (never upscales; 0 disables resize; default: %(default)s)",
+    )
+    ap.add_argument(
         "--no-mtp",
         action="store_true",
         help="Disable built-in 3-token MTP speculative decoding",
@@ -404,6 +420,8 @@ def main() -> None:
         ap.error("--max-model-len in --serve-args must be 1 or more")
     if args.max_tokens < 1 or args.max_tokens > context:
         ap.error(f"--max-tokens must be between 1 and {context}")
+    if args.longest_edge < 0:
+        ap.error("--longest-edge must be 0 (no resize) or a positive integer")
     if args.limit is not None and args.limit < 1:
         ap.error("--max-samples / --limit must be 1 or more")
     if args.prepare_workers is not None and args.prepare_workers < 1:
@@ -447,7 +465,7 @@ def main() -> None:
         rows = shard_select(rows, rank=rank, world=world)
 
     def to_request(row: dict) -> dict:
-        png = page_png(row[args.image_column])
+        png = page_png(row[args.image_column], longest_edge=args.longest_edge)
         url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
         return {
             "model": args.model,
