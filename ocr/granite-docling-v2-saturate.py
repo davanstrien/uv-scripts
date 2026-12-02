@@ -77,14 +77,17 @@ earlier error). `datasets.load_dataset(<output>, data_dir="data")` returns every
 so after a --retry-errors run drop rows where `error` is not null before joining on id.
 Re-running the same command skips finished rows; --retry-errors re-admits failed ones.
 
-Model: ibm-granite/granite-docling-v2-2b (2.5B; 2.7B with MTP heads; Apache-2.0)
-- Card scores: 96.5% pooled content 1-NED across 9 benchmarks (16,205 pages), scored against
-  IBM's DocLang-converted ground truth (not directly comparable to original leaderboards).
+Model: ibm-granite/granite-docling-v2-2b (2.5B; 2.7B with MTP heads; Apache-2.0) and
+ibm-granite/granite-docling-v2-500m (0.58B with MTP heads; Apache-2.0)
+- Card scores: 96.5% (2B) / 94.0% (500M) pooled content 1-NED, scored against IBM's
+  DocLang-converted ground truth (not directly comparable to original leaderboards).
 - Succeeds SmolDocling-256M and Granite-Docling-258M.
-- Note on granite-docling-v2-500m: the 500M sibling relies on a separate client-side
-  vision-encoder pass (`predict_fine_route`) + `--trust-request-mm-kwargs` to choose between
-  64 and 256 tokens/tile; without it every page silently takes the 64-token coarse route.
-  This recipe therefore defaults to and validates the 2B model.
+- Adaptive routing on 500M: detected automatically via `config.density_router_hidden_size`.
+  With `--route auto` (default), the client runs the vision-encoder density router
+  (`predict_fine_route`) per page and passes `mm_processor_kwargs={"fine_route": bool}` to
+  vLLM (`--trust-request-mm-kwargs --gpu-memory-utilization 0.8`), choosing 64 vs 256
+  tokens/tile; `--route fine` or `--route coarse` forces a fixed route without loading the
+  client-side router. On 2B (no density router), `--route auto` is a no-op.
 
 Upstream settings kept (from ibm-granite/granite-docling-v2-2b model card):
 - Serve flags: `--model-impl transformers`, `--max-model-len 32768`,
@@ -114,6 +117,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 
 # Env guards for the bare uv image (no nvcc): also declared in [tool.hf-jobs].env for Jobs,
 # and set here so local `uv run` works identically.
@@ -234,16 +238,34 @@ def to_pil(value):
     raise ValueError(f"unsupported image value: {type(value)}")
 
 
-def page_png(value, longest_edge: int = 0) -> bytes:
-    """Encode RGB page as fast lossless PNG (compress_level=1), downscaling if > longest_edge."""
+def prepare_image(value, longest_edge: int = 0):
+    """Decode image to RGB PIL Image, downscaling if wider/taller than longest_edge."""
     from PIL import Image
 
     image = to_pil(value).convert("RGB")
     if longest_edge and max(image.size) > longest_edge:
         image.thumbnail((longest_edge, longest_edge), Image.LANCZOS)
+    return image
+
+
+def encode_png(image) -> bytes:
+    """Encode RGB PIL Image as fast lossless PNG (compress_level=1)."""
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", compress_level=1)
     return buffer.getvalue()
+
+
+def page_png(value, longest_edge: int = 0) -> bytes:
+    """Encode RGB page as fast lossless PNG (compress_level=1), downscaling if > longest_edge."""
+    return encode_png(prepare_image(value, longest_edge=longest_edge))
+
+
+def model_has_density_router(model_id: str, revision: str | None) -> bool:
+    """Return True if the checkpoint declares a learned vision-token density router (e.g. 500M)."""
+    from transformers import AutoConfig
+
+    cfg = AutoConfig.from_pretrained(model_id, revision=revision)
+    return bool(getattr(cfg, "density_router_hidden_size", None))
 
 
 def parse_doclang(raw: str, save_json: bool) -> tuple[str, str | None, str | None]:
@@ -384,6 +406,12 @@ def main() -> None:
         help="Downscale pages wider/taller than N px (never upscales; 0 disables resize; default: %(default)s)",
     )
     ap.add_argument(
+        "--route",
+        choices=("auto", "fine", "coarse"),
+        default="auto",
+        help="Vision-token route for adaptive models (500M): auto (density router, default), fine (256 tok/tile), or coarse (64 tok/tile)",
+    )
+    ap.add_argument(
         "--no-mtp",
         action="store_true",
         help="Disable built-in 3-token MTP speculative decoding",
@@ -439,7 +467,13 @@ def main() -> None:
     check_cuda_availability()
     log_runtime_versions()
 
+    has_router = model_has_density_router(args.model, args.model_revision)
+    if not has_router and args.route != "auto":
+        ap.error(f"--route {args.route} is only supported on models with a density router (e.g. granite-docling-v2-500m)")
+    use_client_router = has_router and args.route == "auto"
+
     import pyarrow as pa
+    import torch
     from saturate import Auto, Engine, Fixed, dataset_rows, pump, shard_select
 
     prompt = build_prompt(args.tasks)
@@ -464,10 +498,13 @@ def main() -> None:
     if world > 1:
         rows = shard_select(rows, rank=rank, world=world)
 
+    router_state: dict = {"image_processor": None, "router": None, "lock": threading.Lock(), "fine": 0, "coarse": 0}
+
     def to_request(row: dict) -> dict:
-        png = page_png(row[args.image_column], longest_edge=args.longest_edge)
+        image = prepare_image(row[args.image_column], longest_edge=args.longest_edge)
+        png = encode_png(image)
         url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-        return {
+        req = {
             "model": args.model,
             "messages": [
                 {
@@ -482,6 +519,23 @@ def main() -> None:
             "max_tokens": args.max_tokens,
             "skip_special_tokens": SERVING["skip_special_tokens"],
         }
+        if has_router:
+            if use_client_router:
+                inputs = router_state["image_processor"](images=[[image]], return_tensors="pt")
+                with router_state["lock"], torch.inference_mode():
+                    fine = bool(
+                        router_state["router"].predict_fine_route(
+                            inputs["pixel_values"].to("cuda", dtype=torch.bfloat16),
+                            inputs["pixel_attention_mask"].to("cuda"),
+                        )[0]
+                    )
+                    router_state["fine" if fine else "coarse"] += 1
+            else:
+                fine = args.route == "fine"
+                with router_state["lock"]:
+                    router_state["fine" if fine else "coarse"] += 1
+            req["mm_processor_kwargs"] = {"fine_route": fine}
+        return req
 
     schema = pa.schema([
         ("id", pa.string()),
@@ -536,6 +590,12 @@ def main() -> None:
         str(SERVING["context"]),
         *SERVING["serve_args"],
         *([] if args.no_mtp else SERVING["mtp_args"]),
+        *(["--trust-request-mm-kwargs"] if has_router else []),
+        *(
+            ["--gpu-memory-utilization", "0.8"]
+            if use_client_router and flag_value(user_serve_args, "--gpu-memory-utilization") is None
+            else []
+        ),
         *(["--revision", args.model_revision] if args.model_revision else []),
         *user_serve_args,
     ]
@@ -548,18 +608,44 @@ def main() -> None:
     )
     output = f"hf://datasets/{args.output_dataset}/data" if is_repo_id else args.output_dataset
     with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
-        stats = pump(
-            rows,
-            to_request,
-            parse,
-            endpoint,
-            output,
-            window=window,
-            prepare_workers=workers,
-            retry_errors=args.retry_errors,
-            shard=(rank, world),
-            schema=schema,
-        )
+        if use_client_router:
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+
+            router_state["image_processor"] = AutoProcessor.from_pretrained(
+                args.model, revision=args.model_revision
+            ).image_processor
+            router_model = AutoModelForImageTextToText.from_pretrained(
+                args.model, revision=args.model_revision, dtype=torch.bfloat16
+            ).model
+            router_model.text_model = None
+            router_state["router"] = router_model.to("cuda").eval()
+            print("router: loaded vision-encoder density router on cuda (auto 64/256 tok/tile)", file=sys.stderr)
+        try:
+            stats = pump(
+                rows,
+                to_request,
+                parse,
+                endpoint,
+                output,
+                window=window,
+                prepare_workers=workers,
+                retry_errors=args.retry_errors,
+                shard=(rank, world),
+                schema=schema,
+            )
+        finally:
+            if router_state["router"] is not None:
+                del router_state["router"]
+                router_state["router"] = None
+                torch.cuda.empty_cache()
+        if has_router:
+            routed = router_state["fine"] + router_state["coarse"]
+            pct = (100.0 * router_state["fine"] / routed) if routed else 0.0
+            print(
+                f"route: mode={args.route} fine={router_state['fine']} coarse={router_state['coarse']} ({pct:.1f}% fine)",
+                file=sys.stderr,
+                flush=True,
+            )
         print("GRANITE_DOCLING_V2_SATURATE " + stats.to_json(), flush=True)
 
     if is_repo_id and rank == 0:
