@@ -91,6 +91,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `lighton-ocr3-live.py` | 🧪 | saturate + vLLM `:v0.30.0` | rtx-pro-6000 | experimental: `lighton-ocr3-saturate.py` + `--live-port` page (finished pages at the run's pace; `?view=single`) |
 | `paddleocr-vl-1.5.py` | ✅ | transformers | l4x1 | not vLLM (server-only upstream); single-image |
 | `paddleocr-vl-1.6.py` | ✅ | vLLM | l4x1 | smart-resize ~1M px; SOTA OmniDocBench |
+| `paddleocr-vl-1.8-saturate.py` | ✅ | saturate + vLLM `:v0.30.0` | a10g-small | bare 0.9B VLM only (no PP-DocLayoutV4); 6 task modes; wide tables can loop on spaces |
 | `paddleocr-vl.py` | ✅ | vLLM | l4x1 | |
 | `dots-ocr.py` | ✅ | vLLM (stable) | l4x1 | `--max-model-len` 32768; no internal resize |
 | `dots-ocr-1.5.py` | ✅ | vLLM 0.17.1 | l4x1 | see gotcha (`content_format`, mirror, bbox space) |
@@ -412,6 +413,20 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 ---
 
 ## Change log
+
+- **2026-12-03** — added `paddleocr-vl-1.8-saturate.py` (`core`) for `PaddlePaddle/PaddleOCR-VL-1.8`
+  (0.9B; Apache-2.0; same `PaddleOCRVLForConditionalGeneration` architecture as 1.5/1.6 with
+  rebuilt weights). Runs `vllm serve` on `vllm/vllm-openai:v0.30.0` via `saturate[hf]==0.3.4`
+  with all six card task prompts (`ocr`, `table`, `formula`, `chart`, `spotting`, `seal`),
+  card serve flags (`--trust-remote-code`, `--max-num-batched-tokens 16384`,
+  `--no-enable-prefix-caching`, `--mm-processor-cache-gb 0`), client-side `smart_resize`
+  matching `preprocessor_config.json` (`min_pixels=112896`, `max_pixels=1003520`), `--shard`,
+  `--revision`/`--model-revision`, bucket or dataset output, and canonical `write_card`.
+  Does **not** run Stage 1 `PP-DocLayoutV4` (card pipeline scores are two-stage). Smoke-tested
+  flagless on HF Jobs (`a10g-small`, `uv-scripts/ocr-demo`): 7/7 completed in 14.5 s inference
+  (`1,194 tok/s`, 0 errors), 6/7 `finish_reason="stop"` reading cleanly; 1/7 (page 7, wide
+  multi-column menu table) hit `finish_reason="length"` (4,096 tokens of trailing spaces),
+  documented as a bare whole-page VLM limit.
 
 - **2026-11-30** — added `granite-docling-v2-saturate.py` and `granite-docling-v2-bucket.py` (`core`) for
   `ibm-granite/granite-docling-v2-2b` (2.5B; 2.7B with MTP heads; Apache-2.0) and pointed broken
