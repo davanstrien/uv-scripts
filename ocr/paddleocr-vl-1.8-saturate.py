@@ -58,15 +58,17 @@ Upstream settings kept (from PaddlePaddle/PaddleOCR-VL-1.8 model card & preproce
   `--limit-mm-per-prompt '{"image": 1}'` and `--max-model-len 16384`.
 - Task prompts: `"OCR:"`, `"Table Recognition:"`, `"Formula Recognition:"`,
   `"Chart Recognition:"`, `"Spotting:"`, `"Seal Recognition:"` (verbatim from the card).
-- Image sizing: smart-resized to multiples of 28 within `[112896, 1003520]` pixels
-  (`1280 * 28 * 28`; `preprocessor_config.json`), with 2x LANCZOS upscale when both sides
-  are under 1500 px in `spotting` mode (per card). Encoded as lossless PNG
-  (`compress_level=1`). Disable client-side resize with `--no-smart-resize`.
+- Image sizing: client-side smart-resized to multiples of 28 within `[112896, 1003520]`
+  pixels (`1280 * 28 * 28`; matching `preprocessor_config.json`, which vLLM's image
+  processor also enforces server-side, including for `spotting`). In `spotting` mode,
+  images under 1500x1500 are upscaled 2x before `smart_resize` (per card). Encoded as
+  lossless PNG (`compress_level=1`). `--no-smart-resize` skips client-side resizing
+  (vLLM still resizes server-side to `[112896, 1003520]`).
 - Sampling: greedy (`temperature=0.0`; card specifies no non-greedy sampling params) and
   `max_tokens=4096` (bounded to limit runaway loops; override with `--max-tokens`).
 - Observed limit (2026-12-03 smoke on `uv-scripts/ocr-demo`, `a10g-small`): 6 of 7 pages
   finished cleanly (`finish_reason="stop"`), while 1 wide multi-column menu table hit
-  `finish_reason="length"` with trailing spaces (a known bare whole-page VLM failure mode
+  `finish_reason="length"` with trailing spaces (a bare whole-page VLM failure mode
   without `PP-DocLayoutV4`). Filter on `finish_reason == "stop"` or crop tables first.
 
 The SERVING dict below is the per-model tuning prior. Agents can `ast.literal_eval` it
@@ -86,7 +88,6 @@ import shutil
 import sys
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8-saturate.py"
-DEFAULT_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 
 # Task prompts verbatim from the PaddlePaddle/PaddleOCR-VL-1.8 model card.
 TASK_MODES = {
@@ -99,8 +100,8 @@ TASK_MODES = {
 }
 
 # Serving starting values for PaddlePaddle/PaddleOCR-VL-1.8. Per-value provenance:
-# - image: vllm/vllm-openai:v0.30.0 (same PaddleOCRVLForConditionalGeneration arch as 1.6;
-#   matches other active saturate recipes).
+# - image: vllm/vllm-openai:v0.30.0 (active pin matching other saturate recipes; advance once
+#   a newer vllm/vllm-openai release tag passes smoke on PaddleOCR-VL-1.8).
 # - serve_args: PaddlePaddle/PaddleOCR-VL-1.8 README vLLM serve section verbatim
 #   (--trust-remote-code, --max-num-batched-tokens 16384, --no-enable-prefix-caching,
 #   --mm-processor-cache-gb 0) plus house --limit-mm-per-prompt '{"image": 1}'.
@@ -109,8 +110,7 @@ TASK_MODES = {
 # - max_tokens 4096: matches paddleocr-vl-1.6.py and lighton-ocr3-saturate.py; keeps runaway
 #   repetition bounded.
 # - temperature 0.0: greedy; card specifies no sampling parameters (args.json temperature 0.0).
-# - min_pixels 112896, max_pixels 1003520 (1280 * 28 * 28), spotting_max_pixels 1605632
-#   (2048 * 28 * 28), factor 28: preprocessor_config.json and card Transformers snippet.
+# - min_pixels 112896, max_pixels 1003520 (1280 * 28 * 28), factor 28: preprocessor_config.json.
 # - pages_per_gib / api_servers: house saturate sizing (see lighton-ocr3-saturate.py and
 #   SERVING.md); use 4 API server processes only when CPU_CORES >= 12.
 SERVING = {
@@ -132,8 +132,9 @@ SERVING = {
     "factor": 28,
     "min_pixels": 112896,
     "max_pixels": 1003520,
-    "spotting_max_pixels": 1605632,
 }
+
+DEFAULT_MODEL = SERVING["model"]
 
 
 def window_cap() -> int:
@@ -206,12 +207,18 @@ def smart_resize(
     max_pixels: int = SERVING["max_pixels"],
 ) -> tuple[int, int]:
     """PaddleOCR-VL dynamic resize (multiples of factor within [min_pixels, max_pixels])."""
+    if height <= 0 or width <= 0:
+        raise ValueError(f"image dimensions must be positive, got {height}x{width}")
     if height < factor:
         width = max(1, round((width * factor) / height))
         height = factor
     if width < factor:
         height = max(1, round((height * factor) / width))
         width = factor
+    if max(height, width) / min(height, width) > 200:
+        raise ValueError(
+            f"absolute aspect ratio must be smaller than 200, got {max(height, width) / min(height, width):.1f}"
+        )
 
     h_bar = max(factor, round(height / factor) * factor)
     w_bar = max(factor, round(width / factor) * factor)
@@ -246,11 +253,10 @@ def page_png(value, task_mode: str, apply_smart_resize: bool) -> bytes:
     from PIL import Image
 
     image = to_pil(value).convert("RGB")
-    if task_mode == "spotting" and image.width < 1500 and image.height < 1500:
-        image = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
     if apply_smart_resize:
-        max_pixels = SERVING["spotting_max_pixels"] if task_mode == "spotting" else SERVING["max_pixels"]
-        new_h, new_w = smart_resize(image.height, image.width, max_pixels=max_pixels)
+        if task_mode == "spotting" and image.width < 1500 and image.height < 1500:
+            image = image.resize((image.width * 2, image.height * 2), Image.Resampling.LANCZOS)
+        new_h, new_w = smart_resize(image.height, image.width)
         if (new_w, new_h) != image.size:
             image = image.resize((new_w, new_h), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
@@ -277,6 +283,42 @@ def chat_request(model: str, png: bytes, task_mode: str, max_tokens: int, temper
     }
 
 
+def _reproduce_args(args: argparse.Namespace) -> list[str]:
+    """Reconstruct a clean, shard-free CLI invocation from parsed args."""
+    cmd = [args.input_dataset, "<output-dataset>"]
+    if args.model != DEFAULT_MODEL:
+        cmd += ["--model", args.model]
+    if args.model_revision:
+        cmd += ["--model-revision", args.model_revision]
+    if args.task_mode != "ocr":
+        cmd += ["--task-mode", args.task_mode]
+    if args.image_column != "image":
+        cmd += ["--image-column", args.image_column]
+    if args.config:
+        cmd += ["--config", args.config]
+    if args.split != "train":
+        cmd += ["--split", args.split]
+    if args.revision:
+        cmd += ["--revision", args.revision]
+    if args.id_column:
+        cmd += ["--id-column", args.id_column]
+    if args.limit is not None:
+        cmd += ["--max-samples", str(args.limit)]
+    if args.max_tokens != SERVING["max_tokens"]:
+        cmd += ["--max-tokens", str(args.max_tokens)]
+    if args.temperature != SERVING["temperature"]:
+        cmd += ["--temperature", str(args.temperature)]
+    if args.no_smart_resize:
+        cmd += ["--no-smart-resize"]
+    if args.window != "auto":
+        cmd += ["--window", str(args.window)]
+    if args.prepare_workers is not None:
+        cmd += ["--prepare-workers", str(args.prepare_workers)]
+    if args.serve_args:
+        cmd += ["--serve-args", args.serve_args]
+    return cmd
+
+
 def write_card(args: argparse.Namespace) -> None:
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -287,9 +329,7 @@ def write_card(args: argparse.Namespace) -> None:
         "Produced on [Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs)"
         + (f" (`{flavor}`)" if flavor else "")
     ) if on_jobs else "Generated"
-    argv = sys.argv[1:]
-    argv[argv.index(args.output_dataset, argv.index(args.input_dataset) + 1)] = "<output-dataset>"
-    command = re.sub(r"hf_[A-Za-z0-9]{20,}", "hf_***", shlex.join(argv))
+    command = re.sub(r"hf_[A-Za-z0-9]{20,}", "hf_***", shlex.join(_reproduce_args(args)))
     data = DatasetCardData(
         tags=list(
             dict.fromkeys(
@@ -311,6 +351,7 @@ def write_card(args: argparse.Namespace) -> None:
     card = DatasetCard(
         f"---\n{data.to_yaml()}\n---\n\n"
         f"# {args.output_dataset}\n\n"
+        f"## Reproduction\n\n"
         f"{origin} with the [`paddleocr-vl-1.8-saturate.py`]({SCRIPT_URL}) recipe "
         f"from [uv-scripts](https://huggingface.co/uv-scripts). Run it yourself:\n\n"
         f"```bash\nhf jobs uv run{' --flavor ' + flavor if flavor else ''} {SCRIPT_URL} {command}\n```\n"
@@ -384,7 +425,7 @@ def main() -> None:
     ap.add_argument(
         "--no-smart-resize",
         action="store_true",
-        help="Disable client-side PaddleOCR-VL smart resize and send original image dimensions",
+        help="Skip client-side smart resize and spotting 2x upscale (vLLM still resizes server-side to [112896, 1003520] px)",
     )
     ap.add_argument(
         "--window",
@@ -409,22 +450,34 @@ def main() -> None:
     )
     args = ap.parse_args()
 
-    user_serve_args = shlex.split(args.serve_args) if args.serve_args else []
     try:
-        context = int(flag_value(user_serve_args, "--max-model-len") or SERVING["context"])
+        user_serve_args = shlex.split(args.serve_args) if args.serve_args else []
+    except ValueError as exc:
+        ap.error(f"invalid --serve-args: {exc}")
+    raw_ctx = flag_value(user_serve_args, "--max-model-len")
+    try:
+        context = int(raw_ctx) if raw_ctx is not None else SERVING["context"]
     except ValueError:
         ap.error("--max-model-len in --serve-args must be a whole number of tokens")
     if context < 1:
         ap.error("--max-model-len in --serve-args must be 1 or more")
     if context > 131072:
         ap.error("--max-model-len exceeds PaddleOCR-VL-1.8's max_position_embeddings (131072)")
-    max_img_tokens = 2048 if args.task_mode == "spotting" else 1280
-    room = context - max_img_tokens - 64
+    max_img_tokens = SERVING["max_pixels"] // (SERVING["factor"] ** 2)
+    prompt_overhead = 64
+    room = context - max_img_tokens - prompt_overhead
+    if room < 1:
+        ap.error(
+            f"--max-model-len {context} is too small for {max_img_tokens} max image tokens "
+            f"and {prompt_overhead} prompt tokens"
+        )
     if args.max_tokens < 1 or args.max_tokens > room:
         ap.error(
             f"--max-tokens {args.max_tokens} must be between 1 and {room} "
-            f"(context {context} minus {max_img_tokens} max image tokens)"
+            f"(context {context} minus {max_img_tokens} max image tokens and {prompt_overhead} prompt tokens)"
         )
+    if not math.isfinite(args.temperature) or args.temperature < 0:
+        ap.error("--temperature must be a finite number >= 0")
     if args.limit is not None and args.limit < 1:
         ap.error("--max-samples / --limit must be 1 or more")
     if args.prepare_workers is not None and args.prepare_workers < 1:

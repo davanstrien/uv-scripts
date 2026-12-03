@@ -251,10 +251,10 @@
     "task": "ocr | table | formula | chart | spotting | seal",
     "output": "markdown (or HTML tables / LaTeX formulas / spotting / seal via --task-mode)",
     "license": "apache-2.0",
-    "notes": "Runs the 0.9B recognition model directly via vllm serve + saturate (six task modes). Card pipeline scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench, 91.18 Wild) come from PaddlePaddle's two-stage pipeline with PP-DocLayoutV4, which this recipe does not run.",
+    "notes": "Runs the 0.9B recognition model directly via vllm serve + saturate (six task modes). Card pipeline scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench, 91.18 Wild) come from PaddlePaddle's two-stage pipeline with PP-DocLayoutV4, which this recipe does not run. Wide multi-column tables can hit finish_reason='length' on trailing spaces without layout cropping (seen on 1/7 pages of uv-scripts/ocr-demo).",
     "languages": {
       "evidence": "count-claim",
-      "count": "109+ (inherited; adds CMLOCRBench 8 Chinese ethnic-minority languages)",
+      "count": "109+ (inherited; evaluates 8 Chinese ethnic-minority languages on CMLOCRBench)",
       "notes": "Card evaluates 17-language MDPBench (91.02) and 8 Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
     },
     "support": "core",
