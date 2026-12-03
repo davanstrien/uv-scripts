@@ -32,11 +32,13 @@ secret (`hf` CLI 1.32+). Flags on the command line override the header:
       <input-dataset> <output-dataset>
 
 Smoke test first with --max-samples 10. Enable layout deformation rectification (used for the
-model card's page-level benchmarks) and save structured layout blocks:
+model card's page-level benchmarks), keep footnotes in Markdown (PaddleOCR-VL omits `footnote`,
+`aside_text`, `header`, `footer`, `number`, `header_image`, and `footer_image` by default), and
+save structured layout blocks:
 
   hf jobs uv run --detach \\
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8.py \\
-      <input-dataset> <output-dataset> --use-layout-deform --save-blocks
+      <input-dataset> <output-dataset> --use-layout-deform --keep-labels footnote aside_text --save-blocks
 
 Model: PaddlePaddle/PaddleOCR-VL-1.8 (0.9B VLM) + PaddlePaddle/PP-DocLayoutV4 (Apache-2.0)
 Image: https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8 (Dockerfile in images/paddleocr-vl-1.8/)
@@ -88,6 +90,18 @@ DEFAULT_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 SERVED_MODEL_NAME = "PaddleOCR-VL-1.8-0.9B"
 IMAGE = "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0"
 DEFAULT_PADDLE_PYTHON = "/opt/paddle/bin/python"
+
+# Region labels PaddleOCR-VL-1.8.yaml drops from res.markdown by default even though Stage 2
+# already OCRs them; --keep-labels removes selected entries from markdown_ignore_labels.
+DEFAULT_IGNORED_LABELS = (
+    "number",
+    "footnote",
+    "header",
+    "header_image",
+    "footer",
+    "footer_image",
+    "aside_text",
+)
 
 _MANAGED_SERVE_FLAGS = {
     "--port": "managed automatically (ephemeral localhost port)",
@@ -544,6 +558,8 @@ def _reproduce_args(args: argparse.Namespace) -> list[str]:
         cmd += ["--use-chart-recognition"]
     if args.use_seal_recognition:
         cmd += ["--use-seal-recognition"]
+    if args.keep_labels:
+        cmd += ["--keep-labels", *dict.fromkeys(args.keep_labels)]
     if args.layout_device != "gpu":
         cmd += ["--layout-device", args.layout_device]
     if args.vl_rec_max_concurrency is not None:
@@ -618,6 +634,10 @@ def write_card(
     speed = num_samples / elapsed_s if elapsed_s > 0 else 0.0
     flavor_flag = f" --flavor {shlex.quote(flavor)}" if flavor else ""
     rev_line = f"- **Model revision**: `{args.model_revision}`\n" if args.model_revision else ""
+    kept = list(dict.fromkeys(args.keep_labels))
+    keep_line = (
+        f"- **Kept labels**: {', '.join(f'`{lbl}`' for lbl in kept)}\n" if kept else ""
+    )
     fail_note = f", {n_failed:,} failed" if n_failed else ""
     card = DatasetCard(
         f"---\n{data.to_yaml()}\n---\n\n"
@@ -631,7 +651,8 @@ def write_card(
         + (f", `{args.blocks_column}`" if args.save_blocks else "")
         + "\n"
         f"- **Layout deformation rectification**: `{args.use_layout_deform}`\n"
-        f"- **Chart / Seal recognition**: `{args.use_chart_recognition}` / `{args.use_seal_recognition}`\n\n"
+        f"- **Chart / Seal recognition**: `{args.use_chart_recognition}` / `{args.use_seal_recognition}`\n"
+        f"{keep_line}\n"
         f"## Reproduction\n\n"
         f"{origin} with the [`paddleocr-vl-1.8.py`]({SCRIPT_URL}) recipe "
         f"from [uv-scripts](https://huggingface.co/uv-scripts). Run it yourself:\n\n"
@@ -699,6 +720,14 @@ def main() -> None:
         "--use-seal-recognition",
         action="store_true",
         help="Enable seal/stamp recognition (off by default per card; seals kept as image regions)",
+    )
+    ap.add_argument(
+        "--keep-labels",
+        nargs="+",
+        default=[],
+        choices=DEFAULT_IGNORED_LABELS,
+        help="Region types to keep in Markdown that PaddleOCR-VL-1.8 omits by default "
+        "(e.g. --keep-labels footnote aside_text)",
     )
     ap.add_argument(
         "--layout-device",
@@ -832,6 +861,7 @@ def main() -> None:
             gpu_memory_utilization=args.gpu_memory_utilization,
             user_serve_args=user_serve_args,
         ) as (server_url, server_proc):
+            keep_labels = list(dict.fromkeys(args.keep_labels))
             pipeline_kwargs = {
                 "pipeline_version": "v1.8",
                 "device": "gpu:0" if args.layout_device == "gpu" else "cpu",
@@ -842,6 +872,11 @@ def main() -> None:
                 "use_chart_recognition": args.use_chart_recognition,
                 "use_seal_recognition": args.use_seal_recognition,
             }
+            if keep_labels:
+                keep_set = set(keep_labels)
+                pipeline_kwargs["markdown_ignore_labels"] = [
+                    lbl for lbl in DEFAULT_IGNORED_LABELS if lbl not in keep_set
+                ]
             if args.vl_rec_max_concurrency is not None:
                 pipeline_kwargs["vl_rec_max_concurrency"] = args.vl_rec_max_concurrency
 
@@ -923,6 +958,7 @@ def main() -> None:
         "use_layout_deform": args.use_layout_deform,
         "use_chart_recognition": args.use_chart_recognition,
         "use_seal_recognition": args.use_seal_recognition,
+        "keep_labels": list(dict.fromkeys(args.keep_labels)),
         "layout_device": args.layout_device,
         "backend": "paddleocr-vl-vllm-server",
     }

@@ -256,7 +256,7 @@
       "evidence": "multilingual-unspecified",
       "notes": "Card does not state a total language count. Evaluates 17-language MDPBench (91.02) and 8 named Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
     },
-    "support": "experimental",
+    "support": "core",
     "jobs": {
       "image": "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0",
       "flavor": "a10g-small",
