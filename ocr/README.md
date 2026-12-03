@@ -88,6 +88,7 @@ These are the maintained recipes. Each one has a tested `[tool.hf-jobs]` header,
 | [`surya-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/surya-ocr.py) | [Surya OCR 2](https://huggingface.co/datalab-to/surya-ocr-2) | 0.65B | Per-block HTML with boxes and reading order; layout and table tasks; PDFs | modified OpenRAIL-M | `a10g-small` |
 | [`lighton-ocr3.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/lighton-ocr3.py) | [LightOnOCR-3](https://huggingface.co/collections/lightonai/lightonocr-3) | 0.8B / 4B | 86.3 olmOCR-Bench (4B), 85.5 (0.8B); `--mode grounding` adds labelled layout boxes, image descriptions and chart tables | Apache-2.0 | `a10g-small` |
 | [`glm-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/glm-ocr.py) | [GLM-OCR](https://huggingface.co/zai-org/GLM-OCR) | 0.9B | 94.62 OmniDocBench v1.5 | MIT | `a10g-small` |
+| [`paddleocr-vl-1.8.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B (+ layout) | Full two-stage pipeline (`PP-DocLayoutV4` + `vllm serve` on public [`cr.hf.co`](https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8) image, experimental): headings, HTML tables, LaTeX formulas, `--save-blocks`; card scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench) require `--use-layout-deform` | Apache-2.0 | `a10g-small` |
 | [`paddleocr-vl-1.6.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.6.py) | [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) | 0.9B | 96.33 OmniDocBench v1.6; six task modes | Apache-2.0 | `a10g-small` |
 | [`ovis-ocr2.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/ovis-ocr2.py) | [OvisOCR2](https://huggingface.co/ATH-MaaS/OvisOCR2) | 0.9B | 96.58 OmniDocBench v1.6; LaTeX and HTML tables | Apache-2.0 | `a10g-small` |
 | [`xiaomi-ocr-0-saturate.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/xiaomi-ocr-0-saturate.py) | [Xiaomi-OCR-0](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0) | 0.8B | Whole-page Markdown with LaTeX and HTML tables on vLLM or SGLang; the card's benchmark scores use a two-stage pipeline this recipe does not run; it can loop or insert Chinese characters on small-print historical newspapers | Apache-2.0 | `a10g-small` |
@@ -175,6 +176,7 @@ Most dataset recipes also record the model and settings in an `inference_info` c
 | `pp-ocrv6.py` | `--model-tier tiny\|small\|medium` |
 | `surya-ocr.py` | `--task ocr\|layout\|table`, `--table-mode full\|simple`, `--pdf-column`, `--page-range` |
 | `glm-ocr.py` | `--task ocr\|formula\|table` |
+| `paddleocr-vl-1.8.py` | `--use-layout-deform`, `--use-chart-recognition`, `--use-seal-recognition`, `--save-blocks`, `--blocks-column`, `--layout-device gpu\|cpu` |
 | `paddleocr-vl-1.6.py` | `--task-mode ocr\|table\|formula\|chart\|spotting\|seal` |
 | `ovis-ocr2.py` | `--keep-image-tags`, `--min-pixels`, `--max-pixels` |
 | `lighton-ocr3.py` | `--model lightonai/LightOnOCR-3-4B\|lightonai/LightOnOCR-3-0.8B`, `--mode plain\|grounding`, `--blocks-column`, `--longest-edge` |

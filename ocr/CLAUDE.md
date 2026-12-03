@@ -91,6 +91,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `lighton-ocr3-live.py` | 🧪 | saturate + vLLM `:v0.30.0` | rtx-pro-6000 | experimental: `lighton-ocr3-saturate.py` + `--live-port` page (finished pages at the run's pace; `?view=single`) |
 | `paddleocr-vl-1.5.py` | ✅ | transformers | l4x1 | not vLLM (server-only upstream); single-image |
 | `paddleocr-vl-1.6.py` | ✅ | vLLM | l4x1 | smart-resize ~1M px; SOTA OmniDocBench |
+| `paddleocr-vl-1.8.py` | 🧪+image | PaddleOCR 3.8 + vLLM `:v0.30.0` (`cr.hf.co`) | a10g-small | experimental: official 2-stage pipeline (`PP-DocLayoutV4` + `vllm serve` via `/opt/paddle` cu129 venv); headings, HTML tables, `--use-layout-deform`, `--save-blocks` |
 | `paddleocr-vl.py` | ✅ | vLLM | l4x1 | |
 | `dots-ocr.py` | ✅ | vLLM (stable) | l4x1 | `--max-model-len` 32768; no internal resize |
 | `dots-ocr-1.5.py` | ✅ | vLLM 0.17.1 | l4x1 | see gotcha (`content_format`, mirror, bbox space) |
@@ -182,6 +183,29 @@ runs on **`vllm/vllm-openai:unlimited-ocr`** (`:unlimited-ocr-cu129` on Hopper),
 hard scans) and belongs to **serving** — both engines read clean multi-page docs, but **SGLang is more
 robust on hard/degraded scans**. Serving setup (SGLang pin `lmsysorg/sglang:v0.5.10.post1`, a100+flashinfer
 — HF `h200` nodes fail with `CUDA error 802`) is in `serving-unlimited-ocr.md`.
+
+### `paddleocr-vl-1.8.py` — official two-stage pipeline on a public `cr.hf.co` image
+`PaddlePaddle/PaddleOCR-VL-1.8` (0.9B, Apache-2.0) keeps the same `PaddleOCRVLForConditionalGeneration`
+architecture as 1.5/1.6 (supported natively by `vllm/vllm-openai:v0.30.0`), paired with Stage-1
+`PaddlePaddle/PP-DocLayoutV4` (137 MB, pulled from HF Hub via `PADDLE_PDX_MODEL_SOURCE=huggingface`).
+Measured/learned 2026-12-03:
+- **Why a custom image (`cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0`):** `paddlepaddle-gpu==3.3.1`
+  from Paddle's `cu126` index silently returns garbage/0 blocks on Blackwell (`sm_120`, `rtx-pro-6000`),
+  whereas `paddlepaddle-gpu==3.4.0` from `cu129` works across Ampere, Ada, Hopper, and Blackwell — but
+  is a 3.1 GiB download from `paddlepaddle.org.cn` (6–11 min cold start per job). Baking `/opt/paddle`
+  (with `cu129` + `paddleocr[doc-parser]==3.8.0` + `opencv-contrib-python-headless` + `.pth` metadata
+  shim; Dockerfile + lockfile + digest in `images/paddleocr-vl-1.8/`) drops outer `uv` install to ~0.3–4 s
+  and eliminates Paddle/vLLM dependency collisions. Drop the custom image only if Paddle publishes fast
+  PyPI/CDN CUDA 12.9+ GPU wheels or `PP-DocLayoutV4` runs cleanly without PaddlePaddle GPU.
+- **Chunk subprocess & preflight:** `/opt/paddle/bin/python` runs once per chunk (`--batch-size`,
+  default 64, matching `minicpm-ocr.py`), so a native crash or OOM in one chunk degrades only that
+  chunk's rows instead of losing the whole job. `check_runtime()` executes a real `4×4` Paddle GPU
+  matmul when `--layout-device gpu` so any future silent CUDA arch mismatch fails in <2 s before
+  vLLM boots.
+- **Why no bare-VLM `-saturate.py` sibling:** `PaddleOCRVL(v1.8)` already batches region crops
+  concurrently against `vllm serve`; running the 0.9B VLM bare on whole pages drops table markup and
+  loops on wide tables (verified on page 7 of `uv-scripts/ocr-demo`: `finish_reason=length`, 65,088
+  trailing spaces vs a clean 4-col HTML `<table>` from the two-stage pipeline).
 
 ### `minicpm-ocr.py` — vendor SDK pipeline on a custom `cr.hf.co` image
 MiniCPM-OCR 1.0 is a region reader: OpenBMB's SDK runs PP-DocLayoutV3, crops regions, prompts each by
@@ -412,6 +436,29 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 ---
 
 ## Change log
+
+- **2026-12-03** — added `paddleocr-vl-1.8.py` (`experimental`, `🧪+image`) and public runtime image
+  `cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0` (`images/paddleocr-vl-1.8/`, digest
+  `sha256:81e57adef09376105da4fe02159f322832e3e2124e9f7fe4cb365082992d84c0`) for
+  `PaddlePaddle/PaddleOCR-VL-1.8` (0.9B + `PP-DocLayoutV4`, Apache-2.0):
+  - Runs `PaddleOCRVL(pipeline_version="v1.8", vl_rec_backend="vllm-server")` in a per-chunk
+    `/opt/paddle/bin/python` subprocess (`paddlepaddle-gpu==3.4.0` cu129 + `paddleocr[doc-parser]==3.8.0`
+    + headless OpenCV) against in-job `vllm serve` on stock `vllm/vllm-openai:v0.30.0` (card uses
+    `v0.19.0`; `--served-model-name PaddleOCR-VL-1.8-0.9B`, `--gpu-memory-utilization 0.7`,
+    `PADDLE_PDX_MODEL_SOURCE=huggingface`). Card page-level benchmarks (97.44 OmniDocBench v1.6) use
+    `--use-layout-deform`.
+  - Probes on `a10g-small` (`uv-scripts/ocr-demo`, 7 pages): GPU layout + GPU vLLM `20.35 s`
+    (`0.34 pg/s`), CPU layout + GPU vLLM `56.95 s` (`0.12 pg/s`, identical output), Baidu's native
+    Docker image without vLLM `373 s` pull + `69.1 s` for 1 page (~20× slower).
+  - Multi-flavor smoke matrix on `cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0`:
+    `a10g-small` flagless (`uv-scripts/ocr-demo`, 7/7, 0 failed; 32 BHL pages with `--batch-size 64`
+    in `43.7 s` = `0.73 pg/s`, `0.65 s` install, 0 failed), `l4x1` Ada with `--use-layout-deform
+    --use-chart-recognition --use-seal-recognition --config deform-all` (`3.4 s` install, `21.6 s`
+    inference / `0.32 pg/s`, 0 failed), `rtx-pro-6000` Blackwell on 5 dense 66 MP historical
+    broadsheets (`0.3 s` install, `50.3 s` inference, 0 failed — caught and fixed `cu126` silent
+    Blackwell failure via `cu129` + GPU matmul preflight), `--layout-device cpu` + custom columns
+    + `--shuffle`, `--overwrite` + `inference_info` append, and `--create-pr --config` (verified
+    card pushed to `pr_revision` with `configs:` YAML preserved).
 
 - **2026-11-30** — added `granite-docling-v2-saturate.py` and `granite-docling-v2-bucket.py` (`core`) for
   `ibm-granite/granite-docling-v2-2b` (2.5B; 2.7B with MTP heads; Apache-2.0) and pointed broken
