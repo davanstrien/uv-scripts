@@ -91,7 +91,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `lighton-ocr3-live.py` | 🧪 | saturate + vLLM `:v0.30.0` | rtx-pro-6000 | experimental: `lighton-ocr3-saturate.py` + `--live-port` page (finished pages at the run's pace; `?view=single`) |
 | `paddleocr-vl-1.5.py` | ✅ | transformers | l4x1 | not vLLM (server-only upstream); single-image |
 | `paddleocr-vl-1.6.py` | ✅ | vLLM | l4x1 | smart-resize ~1M px; SOTA OmniDocBench |
-| `paddleocr-vl-1.8.py` | 🧪+image | PaddleOCR 3.8 + vLLM `:v0.30.0` (`cr.hf.co`) | a10g-small | experimental: official 2-stage pipeline (`PP-DocLayoutV4` + `vllm serve` via `/opt/paddle` cu129 venv); headings, HTML tables, `--use-layout-deform`, `--save-blocks` |
+| `paddleocr-vl-1.8.py` | ✅+image | PaddleOCR 3.8 + vLLM `:v0.30.0` (`cr.hf.co`) | a10g-small | official 2-stage pipeline (`PP-DocLayoutV4` + `vllm serve` via `/opt/paddle` cu129 venv); headings, HTML tables, `--keep-labels`, `--use-layout-deform`, `--save-blocks` |
 | `paddleocr-vl.py` | ✅ | vLLM | l4x1 | |
 | `dots-ocr.py` | ✅ | vLLM (stable) | l4x1 | `--max-model-len` 32768; no internal resize |
 | `dots-ocr-1.5.py` | ✅ | vLLM 0.17.1 | l4x1 | see gotcha (`content_format`, mirror, bbox space) |
