@@ -202,7 +202,7 @@
       "notes": "Names scripts (Cyrillic, Arabic, Devanagari, Thai); claims handwriting + historical documents; no per-language numbers."
     },
     "support": "legacy",
-    "support_note": "PaddleOCR-VL 1.0; use paddleocr-vl-1.8-saturate.py."
+    "support_note": "PaddleOCR-VL 1.0; use paddleocr-vl-1.8.py."
   },
   "paddleocr-vl-1.5.py": {
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.5",
@@ -216,7 +216,7 @@
       "notes": "Claims improved rare-character and ancient-text recognition."
     },
     "support": "unsupported",
-    "support_note": "Broken (2026-09-23): every row is an [OCR ERROR] ('min_pixels' attribute removed in transformers 5). Use paddleocr-vl-1.8-saturate.py."
+    "support_note": "Broken (2026-09-23): every row is an [OCR ERROR] ('min_pixels' attribute removed in transformers 5). Use paddleocr-vl-1.8.py."
   },
   "paddleocr-vl-1.6.py": {
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.6",
@@ -243,6 +243,30 @@
     },
     "image": "vllm/vllm-openai:v0.29.0"
   },
+  "paddleocr-vl-1.8.py": {
+    "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+    "params": "0.9B (+ PP-DocLayoutV4)",
+    "backend": "paddleocr[doc-parser] + in-job vllm serve",
+    "image": "vllm/vllm-openai:v0.30.0",
+    "task": "ocr (two-stage document parsing)",
+    "output": "structured markdown (headings, HTML tables, LaTeX formulas, image boxes); --save-blocks adds layout_blocks JSON",
+    "license": "apache-2.0",
+    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve. Card scores: 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Installs paddlepaddle-gpu (~1.9 GiB) at startup (~2 min) on stock vllm/vllm-openai:v0.30.0; see paddleocr-vl-1.8-saturate.py for bare 0.9B VLM inference.",
+    "languages": {
+      "evidence": "count-claim",
+      "count": "109+ (inherited; evaluates 8 Chinese ethnic-minority languages on CMLOCRBench)",
+      "notes": "Card evaluates 17-language MDPBench (91.02) and 8 Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
+    },
+    "support": "core",
+    "jobs": {
+      "image": "vllm/vllm-openai:v0.30.0",
+      "flavor": "a10g-small",
+      "timeout": "4h",
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
+  },
   "paddleocr-vl-1.8-saturate.py": {
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
     "params": "0.9B",
@@ -251,7 +275,7 @@
     "task": "ocr | table | formula | chart | spotting | seal",
     "output": "markdown (or HTML tables / LaTeX formulas / spotting / seal via --task-mode)",
     "license": "apache-2.0",
-    "notes": "Runs the 0.9B recognition model directly via vllm serve + saturate (six task modes). Card pipeline scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench, 91.18 Wild) come from PaddlePaddle's two-stage pipeline with PP-DocLayoutV4, which this recipe does not run. Wide multi-column tables can hit finish_reason='length' on trailing spaces without layout cropping (seen on 1/7 pages of uv-scripts/ocr-demo).",
+    "notes": "Runs the 0.9B recognition model directly via vllm serve + saturate (six task modes; see paddleocr-vl-1.8.py for the full two-stage PP-DocLayoutV4 pipeline). Card pipeline scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench, 91.18 Wild) come from PaddlePaddle's two-stage pipeline with PP-DocLayoutV4, which this recipe does not run. Wide multi-column tables can hit finish_reason='length' on trailing spaces without layout cropping (seen on 1/7 pages of uv-scripts/ocr-demo).",
     "languages": {
       "evidence": "count-claim",
       "count": "109+ (inherited; evaluates 8 Chinese ethnic-minority languages on CMLOCRBench)",

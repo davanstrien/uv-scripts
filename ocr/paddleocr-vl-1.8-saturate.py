@@ -45,9 +45,9 @@ ones. `finish_reason` = "length" marks a page that hit `--max-tokens`.
 Model: PaddlePaddle/PaddleOCR-VL-1.8 (0.9B; NaViT dynamic-res encoder + ERNIE-4.5-0.3B; Apache-2.0)
 - Card scores (OmniDocBench v1.6 97.44, Real5-OmniDocBench 94.67, MDPBench 91.02,
   Wild-OmniDocBench 91.18) come from PaddlePaddle's TWO-STAGE pipeline (`PP-DocLayoutV4`
-  layout + rectification, then per-region recognition). This recipe runs the 0.9B
-  recognition VLM directly on each input image (whole page or crop) without `PP-DocLayoutV4`,
-  so do not quote those pipeline scores for bare whole-page runs.
+  layout + rectification, then per-region recognition — run via `paddleocr-vl-1.8.py`).
+  This recipe runs the 0.9B recognition VLM directly on each input image (whole page or
+  crop) without `PP-DocLayoutV4`, so do not quote those pipeline scores for bare whole-page runs.
 - Same recognition architecture as PaddleOCR-VL-1.5/1.6 (`PaddleOCRVLForConditionalGeneration`)
   with updated weights rebuilt for rare characters, minority scripts, complex tables, and
   formulas.

@@ -88,7 +88,8 @@ These are the maintained recipes. Each one has a tested `[tool.hf-jobs]` header,
 | [`surya-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/surya-ocr.py) | [Surya OCR 2](https://huggingface.co/datalab-to/surya-ocr-2) | 0.65B | Per-block HTML with boxes and reading order; layout and table tasks; PDFs | modified OpenRAIL-M | `a10g-small` |
 | [`lighton-ocr3.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/lighton-ocr3.py) | [LightOnOCR-3](https://huggingface.co/collections/lightonai/lightonocr-3) | 0.8B / 4B | 86.3 olmOCR-Bench (4B), 85.5 (0.8B); `--mode grounding` adds labelled layout boxes, image descriptions and chart tables | Apache-2.0 | `a10g-small` |
 | [`glm-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/glm-ocr.py) | [GLM-OCR](https://huggingface.co/zai-org/GLM-OCR) | 0.9B | 94.62 OmniDocBench v1.5 | MIT | `a10g-small` |
-| [`paddleocr-vl-1.8-saturate.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8-saturate.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B | Six task modes (`ocr`, `table`, `formula`, `chart`, `spotting`, `seal`), resumable via `saturate`; runs the 0.9B VLM directly without `PP-DocLayoutV4` (card pipeline scores use the two-stage pipeline; wide tables can loop on spaces without layout cropping) | Apache-2.0 | `a10g-small` |
+| [`paddleocr-vl-1.8.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B (+ layout) | Full two-stage pipeline (`PP-DocLayoutV4` + `vllm serve`): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench; structured headings, HTML tables, LaTeX formulas, optional `--use-layout-deform` and `--save-blocks` | Apache-2.0 | `a10g-small` |
+| [`paddleocr-vl-1.8-saturate.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8-saturate.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B | Bare 0.9B VLM via `saturate` (six task modes, fast ~4s install, no `PP-DocLayoutV4`; good for cropped regions or simple pages; wide tables can loop on spaces without layout cropping) | Apache-2.0 | `a10g-small` |
 | [`paddleocr-vl-1.6.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.6.py) | [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) | 0.9B | 96.33 OmniDocBench v1.6; six task modes | Apache-2.0 | `a10g-small` |
 | [`ovis-ocr2.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/ovis-ocr2.py) | [OvisOCR2](https://huggingface.co/ATH-MaaS/OvisOCR2) | 0.9B | 96.58 OmniDocBench v1.6; LaTeX and HTML tables | Apache-2.0 | `a10g-small` |
 | [`xiaomi-ocr-0-saturate.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/xiaomi-ocr-0-saturate.py) | [Xiaomi-OCR-0](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0) | 0.8B | Whole-page Markdown with LaTeX and HTML tables on vLLM or SGLang; the card's benchmark scores use a two-stage pipeline this recipe does not run; it can loop or insert Chinese characters on small-print historical newspapers | Apache-2.0 | `a10g-small` |
@@ -125,7 +126,7 @@ These scripts stay in the repo but have no header, so copy the complete launch c
 
 | Script | Status | Use instead |
 |--------|--------|-------------|
-| `lighton-ocr.py`, `nanonets-ocr.py`, `paddleocr-vl.py` | works, older model | `lighton-ocr2.py`, `nanonets-ocr2.py`, `paddleocr-vl-1.8-saturate.py` |
+| `lighton-ocr.py`, `nanonets-ocr.py`, `paddleocr-vl.py` | works, older model | `lighton-ocr2.py`, `nanonets-ocr2.py`, `paddleocr-vl-1.8.py` |
 | `lighton-ocr2-server.py`, `ovis-ocr2-server.py` | works | the matching `-saturate.py` recipe |
 | `glm-ocr-v2.py` | works | `glm-ocr.py`, unless you need its resume support |
 | `lfm2-vl-extract.py` | works | `nuextract3.py` or `lift-extract.py` |
@@ -133,7 +134,7 @@ These scripts stay in the repo but have no header, so copy the complete launch c
 | `abot-ocr.py`, `firered-ocr.py`, `numarkdown-ocr.py` | works, little used | |
 | `deepseek-ocr.py` | broken: every row is `None` | `deepseek-ocr-vllm.py` |
 | `hunyuan-ocr.py` | broken on current vLLM | `hunyuan-ocr-1.5.py` |
-| `paddleocr-vl-1.5.py` | broken: every row is an `[OCR ERROR]` | `paddleocr-vl-1.8-saturate.py` |
+| `paddleocr-vl-1.5.py` | broken: every row is an `[OCR ERROR]` | `paddleocr-vl-1.8.py` |
 | `rolm-ocr.py` | broken: no room for the KV cache on a 24 GB GPU | `olmocr2-vllm.py` |
 | `jina-ocr-v1.py` | broken on vLLM 0.30 (CC-BY-NC-4.0 model) | |
 | `smoldocling-ocr.py` | broken: rows are raw DocTags, not markdown | `granite-docling-v2-saturate.py` |
@@ -176,6 +177,7 @@ Most dataset recipes also record the model and settings in an `inference_info` c
 | `pp-ocrv6.py` | `--model-tier tiny\|small\|medium` |
 | `surya-ocr.py` | `--task ocr\|layout\|table`, `--table-mode full\|simple`, `--pdf-column`, `--page-range` |
 | `glm-ocr.py` | `--task ocr\|formula\|table` |
+| `paddleocr-vl-1.8.py` | `--use-layout-deform`, `--use-chart-recognition`, `--use-seal-recognition`, `--save-blocks`, `--layout-device gpu\|cpu` |
 | `paddleocr-vl-1.8-saturate.py` | `--task-mode ocr\|table\|formula\|chart\|spotting\|seal`, `--no-smart-resize` |
 | `paddleocr-vl-1.6.py` | `--task-mode ocr\|table\|formula\|chart\|spotting\|seal` |
 | `ovis-ocr2.py` | `--keep-image-tags`, `--min-pixels`, `--max-pixels` |
