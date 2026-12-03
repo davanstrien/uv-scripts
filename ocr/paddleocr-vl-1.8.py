@@ -31,8 +31,8 @@ secret (`hf` CLI 1.32+). Flags on the command line override the header:
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8.py \\
       <input-dataset> <output-dataset>
 
-Smoke test first with --max-samples 10. Enable page deformation rectification (used in
-PaddlePaddle's photographed/warped benchmarks) and save structured layout blocks:
+Smoke test first with --max-samples 10. Enable layout deformation rectification (used for the
+model card's page-level benchmarks) and save structured layout blocks:
 
   hf jobs uv run --detach \\
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8.py \\
@@ -40,35 +40,35 @@ PaddlePaddle's photographed/warped benchmarks) and save structured layout blocks
 
 Model: PaddlePaddle/PaddleOCR-VL-1.8 (0.9B VLM) + PaddlePaddle/PP-DocLayoutV4 (Apache-2.0)
 Image: https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8 (Dockerfile in images/paddleocr-vl-1.8/)
-- Card pipeline scores: 97.44 OmniDocBench v1.6, 94.67 Real5-OmniDocBench, 91.02 MDPBench
-  (17 languages), 91.18 Wild-OmniDocBench, 0.868 CMLOCRBench (8 Chinese ethnic-minority
-  languages).
+- Card pipeline scores (reported with `use_layout_deform=True`; pass `--use-layout-deform` to
+  reproduce): 97.44 OmniDocBench v1.6, 94.67 Real5-OmniDocBench, 91.02 MDPBench (17 languages),
+  91.18 Wild-OmniDocBench, 0.868 CMLOCRBench (8 Chinese ethnic-minority languages).
 - Upstream defaults kept (from PaddlePaddle/PaddleOCR-VL-1.8 model card):
   - `pipeline_version="v1.8"`, `vl_rec_backend="vllm-server"`,
     `--served-model-name PaddleOCR-VL-1.8-0.9B`.
   - Serve flags: `--trust-remote-code`, `--max-num-batched-tokens 16384`,
-    `--no-enable-prefix-caching`, `--mm-processor-cache-gb 0`, plus house
-    `--limit-mm-per-prompt '{"image": 1}'`, `--max-model-len 16384`, and
-    `--gpu-memory-utilization 0.7` (leaves VRAM headroom for GPU `PP-DocLayoutV4` on 24 GB GPUs).
+    `--no-enable-prefix-caching`, `--mm-processor-cache-gb 0`.
   - `use_layout_deform=False`, `use_chart_recognition=False`, `use_seal_recognition=False`
     (all off by default per the model card CLI; enable with flags).
   - `PADDLE_PDX_MODEL_SOURCE=huggingface` pulls `PP-DocLayoutV4` from Hugging Face Hub (~137 MB).
-  - CUDA 12.9 PaddlePaddle wheel supports Ampere (`a10g`), Ada (`l4`/`l40s`), Hopper (`h100`),
-    and Blackwell (`rtx-pro-6000`).
+- Deviations from card:
+  - Served on stock `vllm/vllm-openai:v0.30.0` (the card uses `v0.19.0` inside Baidu's Docker image).
+  - House serve flags added: `--limit-mm-per-prompt '{"image": 1}'`, `--max-model-len 16384`,
+    and `--gpu-memory-utilization 0.7` (leaves VRAM headroom for GPU `PP-DocLayoutV4` on 24 GB GPUs).
+  - CUDA 12.9 PaddlePaddle wheel (`3.4.0`) supports Ampere (`a10g`), Ada (`l4`/`l40s`), Hopper
+    (`h100`), and Blackwell (`rtx-pro-6000`).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import errno
 import importlib.metadata
 import io
 import json
 import logging
 import os
 import re
-import select
 import shlex
 import shutil
 import signal
@@ -97,30 +97,12 @@ _MANAGED_SERVE_FLAGS = {
     "--gpu-memory-utilization": "use --gpu-memory-utilization instead",
 }
 
-# Long-lived worker running inside /opt/paddle so PP-DocLayoutV4 initializes once per job,
-# isolated from vLLM's system Python and the outer uv venv. Communicates acknowledgements over a
-# dedicated non-inheritable file descriptor so Paddle/C++ stdout logs can never corrupt IPC.
-_PADDLE_WORKER_CODE = r"""
-import importlib.metadata
+# Runs inside the isolated /opt/paddle venv once per chunk (like minicpm-ocr.py), so a native
+# crash or OOM in one chunk degrades only that chunk's rows instead of losing the whole job.
+_CHUNK_RUNNER = r"""
 import json
-import os
 import sys
-import time
-
-orig_version = importlib.metadata.version
-
-
-def _patched_version(dep_name: str) -> str:
-    if dep_name in ("opencv-contrib-python", "opencv-python"):
-        for alias in ("opencv-contrib-python-headless", "opencv-python-headless"):
-            try:
-                return orig_version(alias)
-            except importlib.metadata.PackageNotFoundError:
-                continue
-    return orig_version(dep_name)
-
-
-importlib.metadata.version = _patched_version
+from paddleocr import PaddleOCRVL
 
 
 def extract_page_result(res, save_blocks: bool):
@@ -141,69 +123,39 @@ def extract_page_result(res, save_blocks: bool):
 
 
 cfg = json.loads(sys.argv[1])
-ack_fd = int(cfg["ack_fd"])
-os.set_inheritable(ack_fd, False)
-ack = os.fdopen(ack_fd, "w", buffering=1, encoding="utf-8")
-
-from paddleocr import PaddleOCRVL
-
-t0 = time.monotonic()
+paths = cfg["paths"]
+save_blocks = bool(cfg["save_blocks"])
 pipeline = PaddleOCRVL(**cfg["pipeline_kwargs"])
-ack.write(json.dumps({"event": "ready", "init_s": round(time.monotonic() - t0, 2)}) + "\n")
 
-for raw_line in sys.stdin:
-    line = raw_line.strip()
-    if not line:
-        continue
-    req = json.loads(line)
-    if req.get("cmd") == "quit":
-        break
-    paths = req["paths"]
-    save_blocks = bool(req["save_blocks"])
-    out_json = req["out_json"]
-
-    results = []
-    try:
-        preds = list(pipeline.predict(paths))
-        if len(preds) != len(paths):
-            raise RuntimeError(f"Expected {len(paths)} pipeline results, got {len(preds)}")
-        for res in preds:
+results = []
+try:
+    preds = list(pipeline.predict(paths))
+    if len(preds) != len(paths):
+        raise RuntimeError(f"Expected {len(paths)} pipeline results, got {len(preds)}")
+    for res in preds:
+        try:
+            md_text, blocks = extract_page_result(res, save_blocks)
+            results.append({"ok": True, "markdown": md_text, "blocks": blocks})
+        except Exception as parse_exc:
+            results.append({"ok": False, "error": f"extract failed: {parse_exc}"})
+except Exception as batch_exc:
+    if len(paths) == 1:
+        results.append({"ok": False, "error": str(batch_exc)})
+    else:
+        sys.stderr.write(f"[paddle-chunk] Batch failed ({batch_exc}); retrying pages individually\n")
+        sys.stderr.flush()
+        for p in paths:
             try:
-                md_text, blocks = extract_page_result(res, save_blocks)
+                single = list(pipeline.predict(p))
+                if not single:
+                    raise RuntimeError("pipeline.predict returned 0 results")
+                md_text, blocks = extract_page_result(single[0], save_blocks)
                 results.append({"ok": True, "markdown": md_text, "blocks": blocks})
-            except Exception as parse_exc:
-                results.append({"ok": False, "error": f"extract failed: {parse_exc}"})
-    except Exception as batch_exc:
-        if len(paths) == 1:
-            results.append({"ok": False, "error": str(batch_exc)})
-        else:
-            sys.stderr.write(f"[paddle-worker] Batch failed ({batch_exc}); retrying pages individually\n")
-            sys.stderr.flush()
-            consecutive_conn_errs = 0
-            for p in paths:
-                if consecutive_conn_errs >= 2:
-                    results.append({"ok": False, "error": "aborted retry: vLLM server unreachable"})
-                    continue
-                try:
-                    single = list(pipeline.predict(p))
-                    if not single:
-                        raise RuntimeError("pipeline.predict returned 0 results")
-                    md_text, blocks = extract_page_result(single[0], save_blocks)
-                    results.append({"ok": True, "markdown": md_text, "blocks": blocks})
-                    consecutive_conn_errs = 0
-                except Exception as page_exc:
-                    err_s = str(page_exc)
-                    if "Connection refused" in err_s or "Failed to establish a new connection" in err_s:
-                        consecutive_conn_errs += 1
-                    else:
-                        consecutive_conn_errs = 0
-                    results.append({"ok": False, "error": err_s})
+            except Exception as page_exc:
+                results.append({"ok": False, "error": str(page_exc)})
 
-    with open(out_json, "w", encoding="utf-8") as fh:
-        json.dump(results, fh, ensure_ascii=False, default=str)
-    ack.write(json.dumps({"event": "done"}) + "\n")
-
-ack.close()
+with open(cfg["out_json"], "w", encoding="utf-8") as fh:
+    json.dump(results, fh, ensure_ascii=False, default=str)
 """
 
 
@@ -221,16 +173,8 @@ def _image_env() -> dict[str, str]:
     return env
 
 
-def _append_no_proxy(existing: str | None) -> str:
-    items = [p.strip() for p in (existing or "").split(",") if p.strip()]
-    for host in ("127.0.0.1", "localhost"):
-        if host not in items:
-            items.append(host)
-    return ",".join(items)
-
-
 def _paddle_env(paddle_python: str) -> dict[str, str]:
-    """Environment for running the isolated /opt/paddle worker."""
+    """Environment for running the isolated /opt/paddle chunk subprocess."""
     env = _image_env()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
@@ -238,8 +182,6 @@ def _paddle_env(paddle_python: str) -> dict[str, str]:
     paddle_root = os.path.dirname(paddle_bin)
     env["VIRTUAL_ENV"] = paddle_root
     env["PATH"] = os.pathsep.join([paddle_bin, env.get("PATH", "")])
-    env["NO_PROXY"] = _append_no_proxy(env.get("NO_PROXY"))
-    env["no_proxy"] = _append_no_proxy(env.get("no_proxy"))
     env.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
     env.setdefault("PADDLE_PDX_MODEL_SOURCE", "huggingface")
     env["HF_XET_HIGH_PERFORMANCE"] = "1"
@@ -396,7 +338,9 @@ def ensure_output_columns_free(dataset, columns: list[str], overwrite: bool = Fa
 
 
 def has_flag(tokens: list[str], name: str) -> bool:
-    return any(t == name or t.startswith(name + "=") for t in tokens)
+    """Match CLI flag names whether written with hyphens or underscores (vLLM accepts both)."""
+    canonical = name.replace("_", "-")
+    return any(t.split("=", 1)[0].replace("_", "-") == canonical for t in tokens)
 
 
 def to_rgb_pil(value):
@@ -508,135 +452,59 @@ def vllm_server(
         _stop_process_group(proc, "vLLM server", term_wait=15.0)
 
 
-class PaddleWorkerClient:
-    """Persistent client for the /opt/paddle worker subprocess using non-blocking raw pipe IPC."""
-
-    def __init__(self, proc: subprocess.Popen, ack_fd: int, server_proc: subprocess.Popen):
-        self.proc = proc
-        self.ack_fd = ack_fd
-        self.server_proc = server_proc
-        self._buf = bytearray()
-
-    def _pop_line(self) -> dict | None:
-        nl = self._buf.find(b"\n")
-        if nl == -1:
-            return None
-        raw = bytes(self._buf[:nl]).decode("utf-8", errors="replace").strip()
-        del self._buf[: nl + 1]
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Malformed JSON from Paddle worker: {raw!r}") from exc
-
-    def _drain_nonblocking(self) -> bool:
-        """Read any available bytes into _buf. Returns True on EOF."""
-        while True:
-            try:
-                chunk = os.read(self.ack_fd, 4096)
-            except OSError as exc:
-                if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                    return False
-                raise
-            if not chunk:
-                return True
-            self._buf.extend(chunk)
-
-    def _read_ack(self, context: str, timeout_s: float = 3600.0) -> dict:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            msg = self._pop_line()
-            if msg is not None:
-                if self.server_proc.poll() is not None:
-                    raise RuntimeError(
-                        f"vllm serve crashed during {context} (exit {self.server_proc.returncode})"
-                    )
-                return msg
-            if self.server_proc.poll() is not None:
-                raise RuntimeError(
-                    f"vllm serve crashed during {context} (exit {self.server_proc.returncode})"
-                )
-            ready, _, _ = select.select([self.ack_fd], [], [], 2.0)
-            eof = self._drain_nonblocking() if ready else False
-            msg = self._pop_line()
-            if msg is not None:
-                if self.server_proc.poll() is not None:
-                    raise RuntimeError(
-                        f"vllm serve crashed during {context} (exit {self.server_proc.returncode})"
-                    )
-                return msg
-            if eof or self.proc.poll() is not None:
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    self.proc.wait(timeout=2.0)
-                raise RuntimeError(
-                    f"Paddle worker exited unexpectedly during {context} (exit {self.proc.returncode})"
-                )
-        raise TimeoutError(f"Timed out waiting for Paddle worker during {context}")
-
-    def predict_batch(self, paths: list[str], out_json: str, save_blocks: bool) -> list[dict]:
-        if self.proc.stdin is None:
-            raise RuntimeError("Paddle worker stdin is unavailable")
-        req = {"paths": paths, "out_json": out_json, "save_blocks": save_blocks}
-        try:
-            self.proc.stdin.write(json.dumps(req) + "\n")
-            self.proc.stdin.flush()
-        except OSError as exc:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.proc.wait(timeout=2.0)
-            raise RuntimeError(
-                f"Failed writing to Paddle worker stdin (worker exit={self.proc.returncode}, "
-                f"vllm exit={self.server_proc.poll()}): {exc}"
-            ) from exc
-        msg = self._read_ack(f"batch of {len(paths)} page(s)")
-        if msg.get("event") != "done":
-            raise RuntimeError(f"Unexpected worker message: {msg}")
-        with open(out_json, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-
-
-@contextlib.contextmanager
-def paddle_worker(
+def run_paddle_chunk(
     paddle_python: str,
     pipeline_kwargs: dict,
+    paths: list[str],
+    out_json: str,
+    save_blocks: bool,
     server_proc: subprocess.Popen,
-    startup_timeout_s: float = 300.0,
-):
-    """Spawn a persistent /opt/paddle worker and tear it down cleanly on exit."""
-    ack_r, ack_w = os.pipe()
-    os.set_blocking(ack_r, False)
-    cfg = {"ack_fd": ack_w, "pipeline_kwargs": pipeline_kwargs}
-    proc = None
+) -> list[dict]:
+    """Run one chunk inside /opt/paddle; degrade only this chunk on native crash/OOM."""
+    cfg = {
+        "paths": paths,
+        "out_json": out_json,
+        "save_blocks": save_blocks,
+        "pipeline_kwargs": pipeline_kwargs,
+    }
+    proc = subprocess.Popen(
+        [paddle_python, "-c", _CHUNK_RUNNER, json.dumps(cfg)],
+        start_new_session=True,
+        env=_paddle_env(paddle_python),
+    )
     try:
-        try:
-            proc = subprocess.Popen(
-                [paddle_python, "-c", _PADDLE_WORKER_CODE, json.dumps(cfg)],
-                stdin=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                pass_fds=(ack_w,),
-                start_new_session=True,
-                env=_paddle_env(paddle_python),
-            )
-        finally:
-            os.close(ack_w)
-
-        client = PaddleWorkerClient(proc, ack_r, server_proc)
-        msg = client._read_ack("PaddleOCRVL(v1.8) initialization", timeout_s=startup_timeout_s)
-        if msg.get("event") != "ready":
-            raise RuntimeError(f"Unexpected worker startup message: {msg}")
-        logger.info("PaddleOCRVL(v1.8) worker ready in %.1fs", float(msg.get("init_s", 0.0)))
-        yield client
-    finally:
-        if proc is not None:
-            with contextlib.suppress(Exception):
-                if proc.stdin and not proc.stdin.closed:
-                    proc.stdin.write(json.dumps({"cmd": "quit"}) + "\n")
-                    proc.stdin.flush()
-                    proc.stdin.close()
+        while proc.poll() is None:
+            if server_proc.poll() is not None:
+                _stop_process_group(proc, "Paddle chunk", term_wait=5.0)
+                raise RuntimeError(
+                    f"vllm serve crashed mid-chunk (exit {server_proc.returncode}); aborting"
+                )
             with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=5.0)
-            _stop_process_group(proc, "Paddle worker", term_wait=10.0)
-        with contextlib.suppress(OSError):
-            os.close(ack_r)
+                proc.wait(timeout=2.0)
+    finally:
+        if proc.poll() is None:
+            _stop_process_group(proc, "Paddle chunk", term_wait=5.0)
+
+    if server_proc.poll() is not None:
+        raise RuntimeError(
+            f"vllm serve crashed during chunk (exit {server_proc.returncode}); aborting"
+        )
+
+    if proc.returncode != 0 or not os.path.exists(out_json):
+        logger.error(
+            "Paddle chunk subprocess failed (exit=%s, output_exists=%s); marking %d page(s) as failed",
+            proc.returncode,
+            os.path.exists(out_json),
+            len(paths),
+        )
+        return [{"ok": False, "error": f"paddle chunk exited with code {proc.returncode}"}] * len(paths)
+
+    with open(out_json, "r", encoding="utf-8") as fh:
+        results = json.load(fh)
+    if len(results) != len(paths):
+        logger.error("Paddle chunk returned %d results for %d pages", len(results), len(paths))
+        return [{"ok": False, "error": "result count mismatch"}] * len(paths)
+    return results
 
 
 def _reproduce_args(args: argparse.Namespace) -> list[str]:
@@ -680,7 +548,7 @@ def _reproduce_args(args: argparse.Namespace) -> list[str]:
         cmd += ["--layout-device", args.layout_device]
     if args.vl_rec_max_concurrency is not None:
         cmd += ["--vl-rec-max-concurrency", str(args.vl_rec_max_concurrency)]
-    if args.batch_size != 16:
+    if args.batch_size != 64:
         cmd += ["--batch-size", str(args.batch_size)]
     if args.max_model_len != 16384:
         cmd += ["--max-model-len", str(args.max_model_len)]
@@ -697,7 +565,8 @@ def write_card(
     n_failed: int,
     elapsed_s: float,
     token: str | None,
-    commit_oid: str | None = None,
+    read_revision: str | None = None,
+    push_revision: str | None = None,
 ) -> None:
     """Push dataset card with canonical uv-scripts provenance stamp, preserving Hub YAML metadata."""
     from huggingface_hub import DatasetCard, DatasetCardData, hf_hub_download
@@ -729,23 +598,22 @@ def write_card(
         source_datasets=[args.input_dataset],
     )
     # Preserve `configs` and `dataset_info` written to README.md by dataset.push_to_hub().
+    # If README.md cannot be fetched, skip pushing the card rather than risk deleting Hub YAML.
     try:
         dl_kwargs = {"repo_type": "dataset", "token": token}
-        if commit_oid:
-            dl_kwargs["revision"] = commit_oid
+        if read_revision:
+            dl_kwargs["revision"] = read_revision
         existing_path = hf_hub_download(args.output_dataset, "README.md", **dl_kwargs)
         existing_card = DatasetCard.load(existing_path)
         for key in ("configs", "dataset_info"):
             if existing_card.data.get(key) is not None:
                 data[key] = existing_card.data[key]
     except Exception as exc:
-        if args.config:
-            logger.warning(
-                "Could not read README.md to preserve Hub configs metadata (%s); skipping card overwrite",
-                exc,
-            )
-            return
-        logger.warning("Could not read existing README.md metadata (%s); pushing card without it", exc)
+        logger.warning(
+            "Could not read README.md to preserve Hub metadata (%s); skipping card overwrite",
+            exc,
+        )
+        return
 
     speed = num_samples / elapsed_s if elapsed_s > 0 else 0.0
     flavor_flag = f" --flavor {shlex.quote(flavor)}" if flavor else ""
@@ -769,7 +637,10 @@ def write_card(
         f"from [uv-scripts](https://huggingface.co/uv-scripts). Run it yourself:\n\n"
         f"```bash\nhf jobs uv run{flavor_flag} {SCRIPT_URL} {command}\n```\n"
     )
-    card.push_to_hub(args.output_dataset, token=token)
+    push_kwargs = {"token": token}
+    if push_revision:
+        push_kwargs["revision"] = push_revision
+    card.push_to_hub(args.output_dataset, **push_kwargs)
 
 
 def main() -> None:
@@ -817,7 +688,7 @@ def main() -> None:
     ap.add_argument(
         "--use-layout-deform",
         action="store_true",
-        help="Enable PP-DocLayoutV4 geometric deformation rectification (off by default per card; used in card benchmarks)",
+        help="Enable PP-DocLayoutV4 geometric deformation rectification (off by default per card CLI; used in card page benchmarks)",
     )
     ap.add_argument(
         "--use-chart-recognition",
@@ -844,8 +715,8 @@ def main() -> None:
     ap.add_argument(
         "--batch-size",
         type=int,
-        default=16,
-        help="Number of pages passed per pipeline.predict() batch (default: 16)",
+        default=64,
+        help="Pages handed to each PaddleOCR chunk subprocess (default: 64)",
     )
     ap.add_argument(
         "--max-model-len",
@@ -974,72 +845,70 @@ def main() -> None:
             if args.vl_rec_max_concurrency is not None:
                 pipeline_kwargs["vl_rec_max_concurrency"] = args.vl_rec_max_concurrency
 
-            with paddle_worker(args.paddle_python, pipeline_kwargs, server_proc) as worker:
-                t_infer = time.monotonic()
-                total = len(dataset)
-                for start in tqdm(range(0, total, args.batch_size), desc="PaddleOCR-VL-1.8 pipeline"):
-                    if server_proc.poll() is not None:
-                        raise RuntimeError(
-                            f"vllm serve crashed mid-run with exit code {server_proc.returncode}; aborting"
-                        )
-                    end = min(start + args.batch_size, total)
-                    with tempfile.TemporaryDirectory(prefix="paddleocr-vl-1.8-") as tmpdir:
-                        batch_paths: list[str | None] = []
-                        for idx in range(start, end):
-                            try:
-                                raw_val = images_view[idx][args.image_column]
-                                if decode_feature is not None and isinstance(raw_val, dict):
-                                    raw_val = decode_feature.decode_example(raw_val)
-                                img = to_rgb_pil(raw_val)
-                                path = os.path.join(tmpdir, f"page_{idx:08d}.png")
-                                img.save(path, format="PNG", compress_level=1)
-                                batch_paths.append(path)
-                            except Exception as exc:
-                                logger.error("Failed to decode image at row %d: %s", idx, exc)
-                                batch_paths.append(None)
-
-                        valid_indices = [i for i, p in enumerate(batch_paths) if p is not None]
-                        valid_paths = [batch_paths[i] for i in valid_indices]
-                        batch_md = ["[OCR ERROR]"] * len(batch_paths)
-                        batch_blk = ["[]"] * len(batch_paths)
-                        n_failed += len(batch_paths) - len(valid_indices)
-
-                        if valid_paths:
-                            out_json = os.path.join(tmpdir, "batch_out.json")
-                            results = worker.predict_batch(valid_paths, out_json, args.save_blocks)
-                            if len(results) != len(valid_paths):
-                                raise RuntimeError(
-                                    f"Worker returned {len(results)} results for {len(valid_paths)} pages"
-                                )
-                            for local_idx, item in zip(valid_indices, results):
-                                if not item.get("ok"):
-                                    n_failed += 1
-                                    logger.error(
-                                        "Row %d failed: %s", start + local_idx, item.get("error", "unknown")
-                                    )
-                                    continue
-                                batch_md[local_idx] = item.get("markdown", "")
-                                if args.save_blocks:
-                                    batch_blk[local_idx] = json.dumps(
-                                        item.get("blocks") or [], ensure_ascii=False, default=str
-                                    )
-
-                        all_markdown.extend(batch_md)
-                        if args.save_blocks:
-                            all_blocks.extend(batch_blk)
-
+            t_infer = time.monotonic()
+            total = len(dataset)
+            for start in tqdm(range(0, total, args.batch_size), desc="PaddleOCR-VL-1.8 pipeline"):
                 if server_proc.poll() is not None:
                     raise RuntimeError(
-                        f"vllm serve crashed before run completed (exit code {server_proc.returncode}); aborting"
+                        f"vllm serve crashed mid-run with exit code {server_proc.returncode}; aborting"
                     )
-                elapsed_s = time.monotonic() - t_infer
-                logger.info(
-                    "Processed %d pages in %.2fs (%.2f pages/s, %d failed)",
-                    total,
-                    elapsed_s,
-                    total / elapsed_s if elapsed_s > 0 else 0.0,
-                    n_failed,
-                )
+                end = min(start + args.batch_size, total)
+                with tempfile.TemporaryDirectory(prefix="paddleocr-vl-1.8-") as tmpdir:
+                    batch_paths: list[str | None] = []
+                    for idx in range(start, end):
+                        try:
+                            raw_val = images_view[idx][args.image_column]
+                            if decode_feature is not None and isinstance(raw_val, dict):
+                                raw_val = decode_feature.decode_example(raw_val)
+                            img = to_rgb_pil(raw_val)
+                            path = os.path.join(tmpdir, f"page_{idx:08d}.png")
+                            img.save(path, format="PNG", compress_level=1)
+                            batch_paths.append(path)
+                        except Exception as exc:
+                            logger.error("Failed to decode image at row %d: %s", idx, exc)
+                            batch_paths.append(None)
+
+                    valid_indices = [i for i, p in enumerate(batch_paths) if p is not None]
+                    valid_paths = [batch_paths[i] for i in valid_indices]
+                    batch_md = ["[OCR ERROR]"] * len(batch_paths)
+                    batch_blk = ["[]"] * len(batch_paths)
+                    n_failed += len(batch_paths) - len(valid_indices)
+
+                    if valid_paths:
+                        out_json = os.path.join(tmpdir, "batch_out.json")
+                        results = run_paddle_chunk(
+                            args.paddle_python,
+                            pipeline_kwargs,
+                            valid_paths,
+                            out_json,
+                            args.save_blocks,
+                            server_proc,
+                        )
+                        for local_idx, item in zip(valid_indices, results):
+                            if not item.get("ok"):
+                                n_failed += 1
+                                logger.error(
+                                    "Row %d failed: %s", start + local_idx, item.get("error", "unknown")
+                                )
+                                continue
+                            batch_md[local_idx] = item.get("markdown", "")
+                            if args.save_blocks:
+                                batch_blk[local_idx] = json.dumps(
+                                    item.get("blocks") or [], ensure_ascii=False, default=str
+                                )
+
+                    all_markdown.extend(batch_md)
+                    if args.save_blocks:
+                        all_blocks.extend(batch_blk)
+
+            elapsed_s = time.monotonic() - t_infer
+            logger.info(
+                "Processed %d pages in %.2fs (%.2f pages/s, %d failed)",
+                total,
+                elapsed_s,
+                total / elapsed_s if elapsed_s > 0 else 0.0,
+                n_failed,
+            )
 
     dataset = dataset.add_column(args.output_column, all_markdown)
     if args.save_blocks:
@@ -1085,10 +954,6 @@ def main() -> None:
             if attempt > 1:
                 logger.warning("Disabling XET fallback to HTTP upload (attempt %d)", attempt)
                 os.environ["HF_HUB_DISABLE_XET"] = "1"
-                import huggingface_hub.constants as _hf_const
-
-                if hasattr(_hf_const, "HF_HUB_DISABLE_XET"):
-                    _hf_const.HF_HUB_DISABLE_XET = True
             push_kwargs = {
                 "private": args.private,
                 "token": token,
@@ -1107,9 +972,17 @@ def main() -> None:
                 sys.exit(1)
             time.sleep(30 * (2 ** (attempt - 1)))
 
-    if not args.create_pr:
-        commit_oid = getattr(commit_info, "oid", None)
-        write_card(args, len(dataset), n_failed, elapsed_s, token, commit_oid=commit_oid)
+    pr_revision = getattr(commit_info, "pr_revision", None) if args.create_pr else None
+    read_revision = pr_revision or getattr(commit_info, "oid", None)
+    write_card(
+        args,
+        len(dataset),
+        n_failed,
+        elapsed_s,
+        token,
+        read_revision=read_revision,
+        push_revision=pr_revision,
+    )
 
     if args.verbose:
         for pkg in ("datasets", "huggingface-hub", "pillow"):

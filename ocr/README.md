@@ -88,7 +88,7 @@ These are the maintained recipes. Each one has a tested `[tool.hf-jobs]` header,
 | [`surya-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/surya-ocr.py) | [Surya OCR 2](https://huggingface.co/datalab-to/surya-ocr-2) | 0.65B | Per-block HTML with boxes and reading order; layout and table tasks; PDFs | modified OpenRAIL-M | `a10g-small` |
 | [`lighton-ocr3.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/lighton-ocr3.py) | [LightOnOCR-3](https://huggingface.co/collections/lightonai/lightonocr-3) | 0.8B / 4B | 86.3 olmOCR-Bench (4B), 85.5 (0.8B); `--mode grounding` adds labelled layout boxes, image descriptions and chart tables | Apache-2.0 | `a10g-small` |
 | [`glm-ocr.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/glm-ocr.py) | [GLM-OCR](https://huggingface.co/zai-org/GLM-OCR) | 0.9B | 94.62 OmniDocBench v1.5 | MIT | `a10g-small` |
-| [`paddleocr-vl-1.8.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B (+ layout) | Full two-stage pipeline (`PP-DocLayoutV4` + `vllm serve` on public [`cr.hf.co`](https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8) image): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench; headings, HTML tables, LaTeX formulas, optional `--use-layout-deform` and `--save-blocks` | Apache-2.0 | `a10g-small` |
+| [`paddleocr-vl-1.8.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.8.py) | [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) | 0.9B (+ layout) | Full two-stage pipeline (`PP-DocLayoutV4` + `vllm serve` on public [`cr.hf.co`](https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8) image, experimental): headings, HTML tables, LaTeX formulas, `--save-blocks`; card scores (97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench) require `--use-layout-deform` | Apache-2.0 | `a10g-small` |
 | [`paddleocr-vl-1.6.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/paddleocr-vl-1.6.py) | [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) | 0.9B | 96.33 OmniDocBench v1.6; six task modes | Apache-2.0 | `a10g-small` |
 | [`ovis-ocr2.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/ovis-ocr2.py) | [OvisOCR2](https://huggingface.co/ATH-MaaS/OvisOCR2) | 0.9B | 96.58 OmniDocBench v1.6; LaTeX and HTML tables | Apache-2.0 | `a10g-small` |
 | [`xiaomi-ocr-0-saturate.py`](https://huggingface.co/datasets/uv-scripts/ocr/blob/main/xiaomi-ocr-0-saturate.py) | [Xiaomi-OCR-0](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0) | 0.8B | Whole-page Markdown with LaTeX and HTML tables on vLLM or SGLang; the card's benchmark scores use a two-stage pipeline this recipe does not run; it can loop or insert Chinese characters on small-print historical newspapers | Apache-2.0 | `a10g-small` |
@@ -125,7 +125,7 @@ These scripts stay in the repo but have no header, so copy the complete launch c
 
 | Script | Status | Use instead |
 |--------|--------|-------------|
-| `lighton-ocr.py`, `nanonets-ocr.py`, `paddleocr-vl.py` | works, older model | `lighton-ocr2.py`, `nanonets-ocr2.py`, `paddleocr-vl-1.8.py` |
+| `lighton-ocr.py`, `nanonets-ocr.py`, `paddleocr-vl.py` | works, older model | `lighton-ocr2.py`, `nanonets-ocr2.py`, `paddleocr-vl-1.6.py` |
 | `lighton-ocr2-server.py`, `ovis-ocr2-server.py` | works | the matching `-saturate.py` recipe |
 | `glm-ocr-v2.py` | works | `glm-ocr.py`, unless you need its resume support |
 | `lfm2-vl-extract.py` | works | `nuextract3.py` or `lift-extract.py` |
@@ -133,7 +133,7 @@ These scripts stay in the repo but have no header, so copy the complete launch c
 | `abot-ocr.py`, `firered-ocr.py`, `numarkdown-ocr.py` | works, little used | |
 | `deepseek-ocr.py` | broken: every row is `None` | `deepseek-ocr-vllm.py` |
 | `hunyuan-ocr.py` | broken on current vLLM | `hunyuan-ocr-1.5.py` |
-| `paddleocr-vl-1.5.py` | broken: every row is an `[OCR ERROR]` | `paddleocr-vl-1.8.py` |
+| `paddleocr-vl-1.5.py` | broken: every row is an `[OCR ERROR]` | `paddleocr-vl-1.6.py` |
 | `rolm-ocr.py` | broken: no room for the KV cache on a 24 GB GPU | `olmocr2-vllm.py` |
 | `jina-ocr-v1.py` | broken on vLLM 0.30 (CC-BY-NC-4.0 model) | |
 | `smoldocling-ocr.py` | broken: rows are raw DocTags, not markdown | `granite-docling-v2-saturate.py` |
@@ -236,7 +236,7 @@ The image is about 11 GB, so a cold start takes several minutes. On dense pages 
 
 ## Scaling up
 
-**Large datasets:** `lighton-ocr3-saturate.py`, `lighton-ocr2-saturate.py`, `ovis-ocr2-saturate.py`, `xiaomi-ocr-0-saturate.py` and `granite-docling-v2-saturate.py` start a vLLM server in the Job (the Xiaomi recipe can use SGLang instead) and send pages to it with adaptive concurrency. They stream results to the output repo as parquet parts. If a run stops, run the same command again and it skips the rows that are done. A failed page is stored as an error row, and `--retry-errors` tries those rows again. The output layout is different from the other recipes; the script header explains how to read it. [SERVING.md](SERVING.md) compares server mode with offline batches (measured throughput and output parity). For LightOnOCR-3-0.8B, `lighton-ocr3-saturate.py` measured 2.2 pages/s on `a10g-small` and 10.0 pages/s on `rtx-pro-6000` (about $0.08 per 1,000 pages), against 0.90 and 1.27 pages/s for `lighton-ocr3.py` on `a10g-small` and `a100-large`.
+**Large datasets:** `lighton-ocr3-saturate.py`, `lighton-ocr2-saturate.py`, `ovis-ocr2-saturate.py` and `xiaomi-ocr-0-saturate.py` start a vLLM server in the Job (the Xiaomi recipe can use SGLang instead) and send pages to it with adaptive concurrency. They stream results to the output repo as parquet parts. If a run stops, run the same command again and it skips the rows that are done. A failed page is stored as an error row, and `--retry-errors` tries those rows again. The output layout is different from the other recipes; the script header explains how to read it. [SERVING.md](SERVING.md) compares server mode with offline batches (measured throughput and output parity). For LightOnOCR-3-0.8B, `lighton-ocr3-saturate.py` measured 2.2 pages/s on `a10g-small` and 10.0 pages/s on `rtx-pro-6000` (about $0.08 per 1,000 pages), against 0.90 and 1.27 pages/s for `lighton-ocr3.py` on `a10g-small` and `a100-large`.
 
 **Whole books and long documents:** `unlimited-ocr2.py` runs [Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) on Baidu's own SGLang build. It groups page images into documents and sends 16 consecutive pages per request, so a paragraph that runs over a page break comes back joined. Point it at a folder of pages, for example a Bucket:
 

@@ -202,7 +202,7 @@
       "notes": "Names scripts (Cyrillic, Arabic, Devanagari, Thai); claims handwriting + historical documents; no per-language numbers."
     },
     "support": "legacy",
-    "support_note": "PaddleOCR-VL 1.0; use paddleocr-vl-1.8.py."
+    "support_note": "PaddleOCR-VL 1.0; use paddleocr-vl-1.6.py."
   },
   "paddleocr-vl-1.5.py": {
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.5",
@@ -216,7 +216,7 @@
       "notes": "Claims improved rare-character and ancient-text recognition."
     },
     "support": "unsupported",
-    "support_note": "Broken (2026-09-23): every row is an [OCR ERROR] ('min_pixels' attribute removed in transformers 5). Use paddleocr-vl-1.8.py."
+    "support_note": "Broken (2026-09-23): every row is an [OCR ERROR] ('min_pixels' attribute removed in transformers 5). Use paddleocr-vl-1.6.py."
   },
   "paddleocr-vl-1.6.py": {
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.6",
@@ -251,13 +251,12 @@
     "task": "ocr (two-stage document parsing)",
     "output": "structured markdown (headings, HTML tables, LaTeX formulas, image boxes); --save-blocks adds layout_blocks JSON",
     "license": "apache-2.0",
-    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve. Card scores: 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0 (stock vllm/vllm-openai:v0.30.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
+    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve (v0.30.0; card uses v0.19.0). Card page-level scores (run with --use-layout-deform): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0 (stock vllm/vllm-openai:v0.30.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
     "languages": {
-      "evidence": "count-claim",
-      "count": "109+ (inherited; evaluates 8 Chinese ethnic-minority languages on CMLOCRBench)",
-      "notes": "Card evaluates 17-language MDPBench (91.02) and 8 Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
+      "evidence": "multilingual-unspecified",
+      "notes": "Card does not state a total language count. Evaluates 17-language MDPBench (91.02) and 8 named Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
     },
-    "support": "core",
+    "support": "experimental",
     "jobs": {
       "image": "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0",
       "flavor": "a10g-small",
