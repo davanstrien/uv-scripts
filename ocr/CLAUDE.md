@@ -202,6 +202,11 @@ Measured/learned 2026-12-03:
   chunk's rows instead of losing the whole job. `check_runtime()` executes a real `4×4` Paddle GPU
   matmul when `--layout-device gpu` so any future silent CUDA arch mismatch fails in <2 s before
   vLLM boots.
+- **Threaded lossless BMP staging:** Chunk temp files are written as uncompressed 24-bit RGB `.bmp`
+  using `ThreadPoolExecutor` sized from `CPU_CORES` (capped at 8) instead of sequential
+  `PNG(compress_level=1)`. Controlled 64-page `a10g-small` ablation (`6b118264`) cut temp encode from
+  21.84 s → 2.41 s (`9.1×`) and `predict()` from 41.86 s → 33.11 s (`1.53 → 1.93 pg/s`, `64/64`
+  exact text match); `use_queues=True` and `vl_rec_max_concurrency=64` gave no gain.
 - **Why no bare-VLM `-saturate.py` sibling:** `PaddleOCRVL(v1.8)` already batches region crops
   concurrently against `vllm serve`; running the 0.9B VLM bare on whole pages drops table markup and
   loops on wide tables (verified on page 7 of `uv-scripts/ocr-demo`: `finish_reason=length`, 65,088

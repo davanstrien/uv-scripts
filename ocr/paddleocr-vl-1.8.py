@@ -80,6 +80,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -396,6 +397,73 @@ def to_rgb_pil(value):
         return Image.alpha_composite(bg, rgba).convert("RGB")
 
     return img.convert("RGB")
+
+
+def _image_workers(n_items: int) -> int:
+    """Size temp-image staging threads from CPU_CORES (Jobs quota), capped at 8."""
+    raw = os.environ.get("CPU_CORES", "")
+    try:
+        cores = int(float(raw)) if raw else 0
+    except ValueError:
+        cores = 0
+    if cores <= 0:
+        cores = os.cpu_count() or 4
+    return max(1, min(8, cores, n_items))
+
+
+def _stage_chunk_images(
+    images_view,
+    image_column: str,
+    decode_feature,
+    start: int,
+    end: int,
+    tmpdir: str,
+) -> list[str | None]:
+    """Decode a chunk of images and write lossless BMPs in parallel for PaddleOCR.
+
+    Raw cells are read on the main thread (datasets/Arrow tables are not guaranteed
+    thread-safe); PIL decode, EXIF/mode normalization, and uncompressed 24-bit RGB BMP
+    writes run in threads sized from CPU_CORES. BMP is pixel-identical to PNG when read
+    back by OpenCV while avoiding zlib encode/decode overhead.
+    """
+    if start >= end:
+        return []
+
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+
+    raw_items: list[tuple[int, object | None, Exception | None]] = []
+    for idx in range(start, end):
+        try:
+            raw_items.append((idx, images_view[idx][image_column], None))
+        except Exception as exc:
+            raw_items.append((idx, None, exc))
+
+    def _decode_and_write(item: tuple[int, object | None, Exception | None]) -> str | None:
+        idx, raw_val, read_exc = item
+        if read_exc is not None:
+            logger.error("Failed to decode image at row %d: %s", idx, read_exc)
+            return None
+        try:
+            if decode_feature is not None and isinstance(raw_val, dict):
+                raw_val = decode_feature.decode_example(raw_val)
+            img = to_rgb_pil(raw_val)
+            try:
+                path = os.path.join(tmpdir, f"page_{idx:08d}.bmp")
+                img.save(path, format="BMP")
+            finally:
+                img.close()
+            return path
+        except Exception as exc:
+            logger.error("Failed to decode image at row %d: %s", idx, exc)
+            return None
+
+    workers = _image_workers(len(raw_items))
+    if workers <= 1:
+        return [_decode_and_write(item) for item in raw_items]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_decode_and_write, raw_items))
 
 
 @contextlib.contextmanager
@@ -889,19 +957,14 @@ def main() -> None:
                     )
                 end = min(start + args.batch_size, total)
                 with tempfile.TemporaryDirectory(prefix="paddleocr-vl-1.8-") as tmpdir:
-                    batch_paths: list[str | None] = []
-                    for idx in range(start, end):
-                        try:
-                            raw_val = images_view[idx][args.image_column]
-                            if decode_feature is not None and isinstance(raw_val, dict):
-                                raw_val = decode_feature.decode_example(raw_val)
-                            img = to_rgb_pil(raw_val)
-                            path = os.path.join(tmpdir, f"page_{idx:08d}.png")
-                            img.save(path, format="PNG", compress_level=1)
-                            batch_paths.append(path)
-                        except Exception as exc:
-                            logger.error("Failed to decode image at row %d: %s", idx, exc)
-                            batch_paths.append(None)
+                    batch_paths = _stage_chunk_images(
+                        images_view,
+                        args.image_column,
+                        decode_feature,
+                        start,
+                        end,
+                        tmpdir,
+                    )
 
                     valid_indices = [i for i, p in enumerate(batch_paths) if p is not None]
                     valid_paths = [batch_paths[i] for i in valid_indices]
@@ -919,7 +982,7 @@ def main() -> None:
                             args.save_blocks,
                             server_proc,
                         )
-                        for local_idx, item in zip(valid_indices, results):
+                        for local_idx, item in zip(valid_indices, results, strict=True):
                             if not item.get("ok"):
                                 n_failed += 1
                                 logger.error(
