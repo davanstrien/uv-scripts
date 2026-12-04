@@ -1293,5 +1293,47 @@
         "HF_TOKEN"
       ]
     }
+  },
+  "fugu-ocr-cpu.py": {
+    "model_id": "fugu-ai/fugu-ocr",
+    "backend": "fugu-ocr (ONNX Runtime; PyTorch for the full reader)",
+    "task": "ocr",
+    "output": "plain text with line boxes (JSON per page), table rows on one line",
+    "license": "PolyForm Internal Use 1.0.0 or PolyForm Noncommercial 1.0.0",
+    "support": "experimental",
+    "support_note": "New on 2026-12-03; run on HF Jobs over DocLayNet v1.2 test (4,999 pages, 0 errors).",
+    "params": "1M",
+    "notes": "Small reader: line finder + strip recognizer, no PyTorch. 2-3 pages a second on cpu-upgrade on dense report pages, 5-6.5 on manuals (OCR of every page).",
+    "languages": {
+      "evidence": "named-list",
+      "notes": "Printed Latin script (English and Western/Central European accents). No CJK, Arabic, Hebrew, Indic, handwriting."
+    },
+    "jobs": {
+      "flavor": "cpu-upgrade",
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
+  },
+  "fugu-ocr.py": {
+    "model_id": "fugu-ai/fugu-ocr",
+    "backend": "fugu-ocr (ONNX Runtime; PyTorch for the full reader)",
+    "task": "ocr",
+    "output": "plain text with line boxes (JSON per page), table rows on one line",
+    "license": "PolyForm Internal Use 1.0.0 or PolyForm Noncommercial 1.0.0",
+    "support": "experimental",
+    "support_note": "New on 2026-12-03; run on HF Jobs over DocLayNet v1.2 test (4,999 pages, 0 errors).",
+    "params": "8M + 7M",
+    "notes": "Full reader: line reader (8M) and cell reader (7M), plus Japanese/Korean and layout heads. 6.1 pages a second on l4x1.",
+    "languages": {
+      "evidence": "named-list",
+      "notes": "Printed Latin, Cyrillic (Russian, Ukrainian, Bulgarian), Japanese and Korean. Not Chinese, Arabic, Hebrew, Indic scripts, Vietnamese or handwriting."
+    },
+    "jobs": {
+      "flavor": "l4x1",
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
   }
 }
