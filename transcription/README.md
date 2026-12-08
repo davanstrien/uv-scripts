@@ -63,7 +63,7 @@ hf jobs uv run --flavor l4x1 -s HF_TOKEN --timeout 30m \
 
 **Harder audio.** Mount `/apollo11` instead of `/podcast`: two clips of 1969 mission tapes with radio noise and crosstalk. The [demo Bucket's README](https://huggingface.co/buckets/uv-scripts/transcription-demo) gives the sources and licences (NASA, public domain).
 
-**Why no flags.** The Nemotron and Rumble scripts carry a [`[tool.hf-jobs]` header](https://huggingface.co/docs/hub/jobs-configuration#define-the-launch-config-in-the-script) that sets the GPU, image and secrets. The other scripts have no header yet and take flags, as in the MOSS command. `hf jobs uv run --dry-run <script>` shows the resolved settings.
+**Why no flags.** The Cohere 2.0, Nemotron and Rumble scripts carry a [`[tool.hf-jobs]` header](https://huggingface.co/docs/hub/jobs-configuration#define-the-launch-config-in-the-script) that sets the GPU, image and secrets. The other scripts have no header yet and take flags, as in the MOSS command. `hf jobs uv run --dry-run <script>` shows the resolved settings.
 
 </details>
 
@@ -71,7 +71,7 @@ hf jobs uv run --flavor l4x1 -s HF_TOKEN --timeout 30m \
 
 **Audio on your machine:** mount the folder directly. `-v ./audio:/input` syncs it to a private Bucket and mounts it in the Job; re-runs only sync changed files (`huggingface_hub` ≥ 1.22). Start with `--max-files 2`.
 
-**Audio in a Bucket:** replace the demo input with `-v hf://buckets/your-username/your-audio:/input:ro`. The scripts walk the input folder recursively and mirror its layout in the output (easytranscriber puts its JSON under `alignments/`). `nemotron-transcribe-saturate.py` is the exception: it takes a glob (`"hf://buckets/user/audio/**/*.mp3"`) and writes parquet.
+**Audio in a Bucket:** replace the demo input with `-v hf://buckets/your-username/your-audio:/input:ro`. The scripts walk the input folder recursively and mirror its layout in the output (easytranscriber puts its JSON under `alignments/`). The `*-saturate.py` scripts (`cohere-transcribe-2-saturate.py`, `nemotron-transcribe-saturate.py`) are the exceptions: they take a glob (`"hf://buckets/user/audio/**/*.mp3"`) and write parquet.
 
 **Audio on the Internet Archive:** `download-ia.py` downloads an item's audio straight into a mounted Bucket:
 
@@ -88,7 +88,9 @@ hf jobs uv run \
 
 | You need | Script | Trade-off |
 |---|---|---|
-| Punctuated text in one of 14 languages (en, de, fr, it, es, pt, el, nl, pl, ar, vi, zh, ja, ko) | `cohere-transcribe.py` | Gated: accept the model terms first |
+| Punctuated text + 10 ms word timestamps / SRT in 14 languages (2B or 450M Nano, ungated Apache 2.0) | `cohere-transcribe-2.py` | No diarization; pinned `transformers` main until release |
+| High-throughput resumable Cohere 2.0 transcription to Parquet (+ 80 ms word timestamps) | `cohere-transcribe-2-saturate.py` | ~7–8 min cold vLLM image pull + ~70 s boot; shines on larger batches |
+| Legacy Cohere Transcribe v1 (`03-2026`, 14 languages) | `cohere-transcribe.py` | Superseded by `cohere-transcribe-2.py`; gated |
 | A lot of English audio, as fast as possible | `granite-turboctc-transcribe.py` | Lowercase, no punctuation |
 | A language Cohere doesn't cover (102 FLEURS languages) | `buzzasr-transcribe.py` | One model per language; mostly lowercase, no punctuation |
 | Word-level timestamps (subtitles, search, alignment) | `easytranscriber-transcribe.py` | Four-stage pipeline, slower |
@@ -97,20 +99,23 @@ hf jobs uv run \
 | Nemotron text for a large batch, resumable | `nemotron-transcribe-saturate.py` | Plain text only |
 | Punctuated text in 45 languages, cheaply (5 h of audio in 40 s on an L4) | `rumble-transcribe.py` | Plain text only; drops laughter and fillers by default |
 
-Only the Nemotron and Rumble scripts set their own GPU and image. The others need flags, for example Cohere on an L4:
+The Cohere 2.0, Nemotron and Rumble scripts set their own GPU and image in `[tool.hf-jobs]`. For example, Cohere Transcribe 2.0 (2B or `--model nano`, Apache 2.0, ungated):
 
 <details>
-<summary>Cohere Transcribe command</summary>
-
-Accept the terms on the [model page](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026) first; the model is gated.
+<summary>Cohere Transcribe 2.0 commands</summary>
 
 ```bash
-hf jobs uv run --flavor l4x1 -s HF_TOKEN \
-    -e UV_TORCH_BACKEND=cu128 \
-    -v hf://buckets/your-username/audio-files:/input:ro \
-    -v hf://buckets/your-username/transcripts:/output \
-    https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe.py \
-    /input /output --language en --compile
+# Folder/Bucket -> .txt (+ optional 10 ms .json timestamps and .srt)
+hf jobs uv run \
+    -v hf://buckets/uv-scripts/transcription-demo/podcast:/input:ro \
+    -v hf://buckets/your-username/transcripts/podcast:/output \
+    https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe-2.py \
+    /input /output --timestamps --emit-srt
+
+# High-throughput resumable Parquet / Hub dataset via vLLM + saturate
+hf jobs uv run --detach \
+    https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe-2-saturate.py \
+    "hf://buckets/uv-scripts/transcription-demo/**/*.mp3" your-username/cohere-transcripts --timestamps
 ```
 
 Each script's docstring has its own `hf jobs uv run` example.
@@ -121,11 +126,49 @@ Each script's docstring has its own `hf jobs uv run` example.
 
 ## Serve as a live endpoint
 
-Nemotron and MOSS-Transcribe-Diarize can run as a server in a Job with an [exposed port](https://huggingface.co/docs/hub/jobs-serving), so you pay the setup once and send requests from a laptop or an agent. Start one with `nemotron-transcribe.py --serve`; [SERVING.md](SERVING.md) has the commands, request examples and caveats.
+Cohere Transcribe 2.0, Nemotron and MOSS-Transcribe-Diarize can run as a server in a Job with an [exposed port](https://huggingface.co/docs/hub/jobs-serving), so you pay the setup once and send requests from a laptop or an agent. [SERVING.md](SERVING.md) has the commands, request examples and caveats.
 
 ## Options
 
-The folder scripts take `/input /output` and `--max-files N` for a test run (the saturate script takes a glob and an output dataset). `--help` lists all flags.
+The folder scripts take `/input /output` and `--max-files N` for a test run (the `*-saturate.py` scripts take a glob and an output dataset or bucket URI). `--help` lists all flags.
+
+<details>
+<summary><code>cohere-transcribe-2.py</code></summary>
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model` | `CohereLabs/cohere-transcribe-2.0` | HF model ID or alias (`2b`, `nano` → `CohereLabs/cohere-transcribe-2.0-nano`) |
+| `--language` | auto-detect | ISO 639-1 code (`ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `vi`, `zh`); pass explicitly for clips under 4 s |
+| `--transcript-mode` | `verbatim` | `verbatim` (keeps fillers and repetitions) or `clean` (strips disfluencies) |
+| `--timestamps` | off | Also write sibling `.json` with word-level timestamps |
+| `--timestamp-resolution` | `10ms` | `10ms` (CTC + word-boundary head) or `80ms` (CTC head only) |
+| `--emit-srt` | off | Also write sibling `.srt` subtitles (implies `--timestamps`) |
+| `--batch-size` | 16 | Max 30–35 s audio chunks per `generate()` call |
+| `--compile` | off | `torch.compile` static-cache decoding with dynamic shapes (one-time warmup cost) |
+| `--overwrite` | off | Redo files that already have outputs in `output_dir` |
+| `--max-files` | all | Limit remaining files to process (for testing) |
+
+</details>
+
+<details>
+<summary><code>cohere-transcribe-2-saturate.py</code></summary>
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--model` | `CohereLabs/cohere-transcribe-2.0-vllm` | vLLM model ID or alias (`2b`, `nano` → `CohereLabs/cohere-transcribe-2.0-nano-vllm`) |
+| `--language` | auto-detect | ISO 639-1 code (same 14 languages as `cohere-transcribe-2.py`) |
+| `--transcript-mode` | `verbatim` | `verbatim` or `clean` |
+| `--timestamps` | off | Request 80 ms word timestamps (`verbose_json`) and write a nested `words` column in Parquet |
+| `--root` | derived from glob | Root prefix stripped from input paths to form row `id` (pass the same `--root` across runs if you widen a glob or merge multiple folders) |
+| `--concurrency` | 16 | Files in flight concurrently (fixed window; lower for large WAVs) |
+| `--prefetch` | 8 | Files prefetched into memory by `bucket_rows` (lower for large WAVs) |
+| `--gpu-memory-utilization` | 0.85 | Fraction of GPU memory vLLM may allocate |
+| `--retry-errors` | off | Re-admit files previously recorded as error rows |
+| `--shard` | none | Process one shard `RANK/WORLD` (e.g. `0/4`) for multi-Job fan-out |
+| `--endpoint` | local in-job server | Reuse an existing vLLM server (`https://<job_id>--8000.hf.jobs/v1`, started with `--served-model-name cohere`) |
+| `--max-files` | all | Limit files to process (for smoke tests) |
+
+</details>
 
 <details>
 <summary><code>nemotron-transcribe.py</code></summary>
@@ -260,6 +303,6 @@ The folder scripts take `/input /output` and `--max-files N` for a test run (the
 
 ## Notes
 
-- **Gated model**: Accept terms at the [model page](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026) before use.
+- **Gated model (v1 only)**: Cohere Transcribe 2.0 (`CohereLabs/cohere-transcribe-2.0`, `-nano`, and `-vllm` siblings) is **ungated** Apache 2.0. The legacy v1 script (`cohere-transcribe.py` / `CohereLabs/cohere-transcribe-03-2026`) is gated — accept terms on its model page before use.
 - **easytranscriber**: the Cohere backend requires `transformers>=5.4.0` (pinned in the script). Pyannote VAD is gated — accept terms at [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) and [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) if using `--vad pyannote`. Otherwise stick with the default Silero VAD.
 - **MOSS-Transcribe-Diarize**: not gated (Apache 2.0). Runs remote code from the model repo; see [MODELS.md](MODELS.md#notes).

@@ -4,7 +4,17 @@
 
 CBS Suspense (1940s radio drama), 66 episodes, 33 hours of audio.
 
-**`cohere-transcribe.py`** (plain text):
+**`cohere-transcribe-2.py`** and **`cohere-transcribe-2-saturate.py`** (`uv-scripts/transcription-demo`: 3 clips, 12.0 min total — 4 min NASA podcast + two 4 min noisy 1969 Apollo 11 mission tapes; `a10g-small`, auto language detection):
+
+| Script | Model & options | Transcribe time | RTFx | Peak VRAM / notes |
+|---|---|---:|---:|---|
+| `cohere-transcribe-2.py` | 2B, `--timestamps --emit-srt`, `--batch-size 16` | 12.7 s | 57x | 5.27 GB peak; 20.7 s load; 3/3 `.txt`/`.json`/`.srt` (282 / 323 / 721 words, 0 unaligned) |
+| `cohere-transcribe-2.py` | 2B, `--timestamps --emit-srt`, `--batch-size 4` | 17.7 s | 41x | 4.98 GB peak; exercises multi-subbatch alignment concat |
+| `cohere-transcribe-2.py` | Nano, `--timestamps`, podcast only (4 min) | 4.9 s | 49x (74x gen) | 1.90 GB peak; 4.4 s load; 721 words (`0.00–239.86 s`) |
+| `cohere-transcribe-2-saturate.py` | 2B-vllm, `--timestamps` (80 ms), Parquet to bucket | 5.7 s (4.6 s pump) | 125x | ~70 s server boot after image pull; 3/3 rows, 0 errors (280 / 324 / 721 words) |
+| `cohere-transcribe-2-saturate.py` | Nano-vllm, `--transcript-mode clean`, Parquet to bucket | 4.8 s (3.7 s pump) | 149x (490x local) | Input-bound on bucket reads for 3 files; `clean` strips `"uh"` fillers; on noisy `apollo11-first-step.mp3` Nano starts at 137 s (79 words) vs 2B's full 280 words |
+
+**`cohere-transcribe.py`** *(v1, `03-2026`, plain text, CBS Suspense 66 episodes / 33 h)*:
 
 | GPU | Time | RTFx |
 |-----|------|------|

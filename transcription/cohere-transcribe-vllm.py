@@ -17,7 +17,10 @@
 # ///
 
 """
-Transcribe audio files from a directory using Cohere Transcribe via vLLM.
+Transcribe audio files from a directory using Cohere Transcribe v1 (03-2026) via vLLM.
+
+Superseded by `cohere-transcribe-2-saturate.py` (Cohere Transcribe 2.0 on vLLM,
+ungated Apache 2.0, server-side long-audio chunking, 80 ms word timestamps).
 
 Designed to work with HF Buckets mounted as volumes via `hf jobs uv run -v ...`.
 

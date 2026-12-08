@@ -81,6 +81,12 @@ TESTED_MODELS = {
         "timm/vit_base_patch16_224.augreg2_in21k_ft_in1k",
         "timm/convnext_small.in12k_ft_in1k",
     ],
+    "transcription/cohere-transcribe-2.py": [
+        "CohereLabs/cohere-transcribe-2.0-nano",
+    ],
+    "transcription/cohere-transcribe-2-saturate.py": [
+        "CohereLabs/cohere-transcribe-2.0-nano-vllm",
+    ],
 }
 
 # Left out of the Space until they run again.
@@ -382,7 +388,7 @@ def load_recipes():
                 has_model_option = any(argument["name"] == "--model" for argument in arguments)
                 if not command or not has_model_option:
                     sys.exit(f"TESTED_MODELS: {script} needs a command and a --model option")
-                recipes.append({**recipe, "models": [tested_model], "command": command_for_model(command, tested_model)})
+                recipes.append({**recipe, "models": [tested_model], "command": command_for_model(recipe["command"], tested_model)})
     return recipes
 
 

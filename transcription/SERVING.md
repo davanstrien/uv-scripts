@@ -2,7 +2,44 @@
 
 > Part of [uv-scripts/transcription](README.md).
 
-Two models can run as a server in a Job with an [exposed port](https://huggingface.co/docs/hub/jobs-serving), so you pay the setup once and send requests from anywhere with an HF token.
+Three models can run as a server in a Job with an [exposed port](https://huggingface.co/docs/hub/jobs-serving), so you pay the setup once and send requests from anywhere with an HF token.
+
+## Cohere Transcribe 2.0 on vLLM
+
+Serve either `CohereLabs/cohere-transcribe-2.0-vllm` (2B) or `CohereLabs/cohere-transcribe-2.0-nano-vllm` (450M) using vLLM's prebuilt `cohere-asr-v2` image:
+
+```bash
+# Serve on an A10G (logs https://<job_id>--8000.hf.jobs once ready, ~70 s after image pull)
+hf jobs run --detach --expose 8000 --flavor a10g-small -s HF_TOKEN --timeout 2h \
+    -e VLLM_USE_V2_MODEL_RUNNER=1 \
+    -e VLLM_MAX_AUDIO_PREPROCESS_WORKERS=3 \
+    -e VLLM_MAX_AUDIO_DECODE_DURATION_S=4000 \
+    -e VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=700 \
+    -e VLLM_MAX_AUDIO_DECODE_BYTES=536870912 \
+    vllm/vllm-openai:cohere-asr-v2 -- \
+    vllm serve CohereLabs/cohere-transcribe-2.0-vllm --served-model-name cohere \
+    --trust-remote-code --gpu-memory-utilization 0.85 --host 0.0.0.0 --port 8000
+```
+
+Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`):
+
+```bash
+curl -X POST https://<job_id>--8000.hf.jobs/v1/audio/transcriptions \
+    -H "Authorization: Bearer $(hf auth token)" \
+    -F model=cohere -F transcript_mode=verbatim \
+    -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
+    -F file=@speech.mp3
+```
+
+Or drive a whole bucket against that live server from a laptop (uses your `hf auth login` token automatically) or a CPU Job (`-s HF_TOKEN`) with `cohere-transcribe-2-saturate.py --endpoint`:
+
+```bash
+uv run https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe-2-saturate.py \
+    "hf://buckets/your-username/audio/**/*.mp3" your-username/cohere-transcripts \
+    --endpoint https://<job_id>--8000.hf.jobs/v1 --timestamps
+```
+
+Cancel the serving job (`hf jobs cancel <job_id>`) when done.
 
 ## Nemotron: serve, explore, scale
 
