@@ -66,6 +66,8 @@ Models:
   - CohereLabs/cohere-transcribe-2.0 (2.15B, Apache 2.0, ungated)
   - CohereLabs/cohere-transcribe-2.0-nano (456M, Apache 2.0, ungated)
   - 14 languages: ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh
+  - Supported audio formats: .mp3, .wav, .flac, .ogg, .opus (decoded via soundfile;
+    convert .m4a/.aac/.wma to .flac or .wav with ffmpeg first)
   - transformers support landed on main 2026-12-07 (PR #51833); pinned to that
     commit until it ships in a release
 """
@@ -90,7 +92,8 @@ MODEL_ALIASES = {
     "nano": "CohereLabs/cohere-transcribe-2.0-nano",
 }
 
-AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".wma", ".aac", ".opus"}
+# Formats decoded by soundfile/libsndfile without system ffmpeg or torchcodec.
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".opus"}
 
 SUPPORTED_LANGUAGES = (
     "ar",
@@ -131,6 +134,28 @@ def discover_audio_files(input_dir: Path) -> list[Path]:
         for p in sorted(input_dir.rglob("*"))
         if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS
     ]
+
+
+def check_output_collisions(files: list[Path], input_dir: Path) -> None:
+    """Exit with a clear error if two input files in the same folder share a stem (e.g. clip.mp3 & clip.wav)."""
+    seen: dict[Path, Path] = {}
+    collisions: list[tuple[Path, Path]] = []
+    for path in files:
+        rel = path.relative_to(input_dir)
+        stem_key = rel.with_suffix("")
+        if stem_key in seen:
+            collisions.append((seen[stem_key], rel))
+        else:
+            seen[stem_key] = rel
+    if collisions:
+        sample = "\n".join(f"  {a} and {b} -> {a.with_suffix('.txt')}" for a, b in collisions[:10])
+        extra = f"\n  ... and {len(collisions) - 10} more" if len(collisions) > 10 else ""
+        logger.error(
+            f"Output filename collision: {len(collisions)} input pair(s) share the same stem:\n"
+            f"{sample}{extra}\n"
+            "Rename or separate colliding files so transcripts do not overwrite each other."
+        )
+        sys.exit(1)
 
 
 def get_audio_duration(file_path: Path) -> float | None:
@@ -457,6 +482,7 @@ HF Jobs (flavor, secrets and env come from [tool.hf-jobs]):
         logger.error(f"No audio files found in {input_dir}")
         logger.error(f"Supported extensions: {', '.join(sorted(AUDIO_EXTENSIONS))}")
         sys.exit(1)
+    check_output_collisions(files, input_dir)
 
     def is_done(file_path: Path) -> bool:
         rel = file_path.relative_to(input_dir)
@@ -519,9 +545,17 @@ HF Jobs (flavor, secrets and env come from [tool.hf-jobs]):
                 )
                 file_elapsed = time.time() - t0
 
-                # Write auxiliary artifacts before .txt, all atomically, so partial crashes never look done.
+                # Write .txt -> .json -> .srt atomically so the last required artifact acts as
+                # completion sentinel (even when rerunning an existing .txt dir with --timestamps).
+                txt_path = output_dir / rel.with_suffix(".txt")
+                json_path = output_dir / rel.with_suffix(".json")
+                srt_path = output_dir / rel.with_suffix(".srt")
+                if args.overwrite:
+                    sentinel = srt_path if args.emit_srt else (json_path if want_timestamps else txt_path)
+                    sentinel.unlink(missing_ok=True)
+
+                atomic_write_text(txt_path, text)
                 if want_timestamps and words is not None:
-                    json_path = output_dir / rel.with_suffix(".json")
                     payload = {
                         "file": str(rel),
                         "model": model_id,
@@ -538,13 +572,9 @@ HF Jobs (flavor, secrets and env come from [tool.hf-jobs]):
                         json_path, json.dumps(payload, ensure_ascii=False, indent=2)
                     )
                     if args.emit_srt:
-                        srt_path = output_dir / rel.with_suffix(".srt")
                         atomic_write_text(
                             srt_path, words_to_srt(words, language=args.language)
                         )
-
-                txt_path = output_dir / rel.with_suffix(".txt")
-                atomic_write_text(txt_path, text)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 err_msg = f"{type(exc).__name__}: {exc}"

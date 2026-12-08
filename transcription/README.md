@@ -159,7 +159,7 @@ The folder scripts take `/input /output` and `--max-files N` for a test run (the
 | `--language` | auto-detect | ISO 639-1 code (same 14 languages as `cohere-transcribe-2.py`) |
 | `--transcript-mode` | `verbatim` | `verbatim` or `clean` |
 | `--timestamps` | off | Request 80 ms word timestamps (`verbose_json`) and write a nested `words` column in Parquet |
-| `--root` | derived from glob | Root prefix stripped from input paths to form row `id` |
+| `--root` | derived from glob | Root prefix stripped from input paths to form row `id` (pass the same `--root` across runs if you widen a glob or merge multiple folders) |
 | `--concurrency` | 16 | Files in flight concurrently (fixed window; lower for large WAVs) |
 | `--prefetch` | 8 | Files prefetched into memory by `bucket_rows` (lower for large WAVs) |
 | `--gpu-memory-utilization` | 0.85 | Fraction of GPU memory vLLM may allocate |

@@ -25,8 +25,11 @@ What this buys over the transformers recipe:
     chunking up to ~1 hour per file).
   - Crash-safe, resumable Parquet output: re-running skips files already done
     (by relative path), and failed files are recorded as `{id, error}` rows
-    re-admittable with `--retry-errors`. Keep `--timestamps` consistent when
-    resuming into the same output so Parquet schemas stay uniform.
+    re-admittable with `--retry-errors`. Successful retries append a new row
+    alongside the prior error row in Parquet, so filter `error is None` (or
+    deduplicate by `id`) when reading. Keep `--timestamps` and `--root`
+    consistent across runs into the same output so Parquet schemas and row IDs
+    stay uniform.
   - Optional 80 ms word-level timestamps (`--timestamps`) written directly as a
     nested `words` column in the Parquet output.
   - Supports both `CohereLabs/cohere-transcribe-2.0-vllm` (2B, default) and
@@ -50,11 +53,14 @@ needs `hf` CLI 1.32+):
 The output dataset holds `data/part-*.parquet` with rows
 `{id, error, text, language, transcript_mode, duration_s, model}` (plus `words`
 when `--timestamps` is set), where `id` is the file path relative to the input
-glob's folder (or `--root`). Read it with `datasets.load_dataset(output, data_dir="data")`.
+glob's folder (or `--root`; pass the same `--root` across runs if you widen a
+glob or merge multiple folders into one output). Read it with
+`datasets.load_dataset(output, data_dir="data")`.
 
 With `--endpoint https://<job_id>--8000.hf.jobs/v1` the script uses an existing
-vLLM server (started with `--served-model-name cohere`) instead of starting one,
-sends HF_TOKEN as Bearer only to `*.hf.jobs` hosts, and needs no GPU.
+vLLM server instead of starting one (detects its served model name and checkpoint
+from `/v1/models`), sends HF_TOKEN as Bearer only to `*.hf.jobs` hosts, and needs
+no GPU.
 
 Models (Apache 2.0, ungated):
   - CohereLabs/cohere-transcribe-2.0-vllm (2.15B, default)
@@ -67,6 +73,7 @@ script so agents can `ast.literal_eval` it without drift.
 
 import argparse
 import itertools
+import json
 import os
 import re
 import shlex
@@ -74,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -200,6 +208,27 @@ def check_local_serving_prereqs() -> None:
         sys.exit("Error: No CUDA GPU detected by `nvidia-smi`. Pass `--endpoint` to run on CPU.")
 
 
+def resolve_endpoint_model(
+    endpoint_url: str,
+    headers: dict[str, str] | None,
+    fallback_model: str,
+    fallback_served: str,
+) -> tuple[str, str]:
+    """Query GET /models on an external server so `model` metadata and request `model` match it."""
+    req = urllib.request.Request(f"{endpoint_url}/models", headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        items = payload.get("data") or []
+        if items and isinstance(items[0], dict):
+            served = items[0].get("id") or fallback_served
+            actual_model = items[0].get("root") or served or fallback_model
+            return actual_model, served
+    except Exception as exc:  # noqa: BLE001
+        print(f"warning: could not query {endpoint_url}/models ({exc}); using {fallback_model}", file=sys.stderr)
+    return fallback_model, fallback_served
+
+
 def build_repro_command(args, model_id: str) -> str:
     """Reconstruct a clean, credential-safe CLI invocation from parsed args."""
     parts = [args.input, "<output-dataset>"]
@@ -320,7 +349,10 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
     ap.add_argument(
         "--root",
         default=None,
-        help="Override root prefix stripped from file paths to form row `id` (default: derived from input glob)",
+        help=(
+            "Root prefix stripped from file paths to form row `id` (default: derived from input glob; "
+            "pass the same --root across runs when widening a glob or merging multiple folders)"
+        ),
     )
     ap.add_argument(
         "--concurrency",
@@ -362,8 +394,8 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
         "--endpoint",
         default=None,
         help=(
-            "Use an already-running vLLM server (started with `--served-model-name cohere`, "
-            "e.g. https://<job_id>--8000.hf.jobs/v1) instead of starting one"
+            "Use an already-running vLLM server (e.g. https://<job_id>--8000.hf.jobs/v1) instead of starting one; "
+            "queries /v1/models for the served model name and checkpoint"
         ),
     )
     args = ap.parse_args()
@@ -379,8 +411,22 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
 
     shard = args.shard
     model_id = resolve_model(args.model)
+    served_name = SERVING["served_name"]
+    endpoint_url = args.endpoint.rstrip("/") if args.endpoint else None
+    endpoint_headers = None
 
-    if not args.endpoint:
+    if endpoint_url:
+        url = urlparse(endpoint_url)
+        is_jobs = url.scheme == "https" and (url.hostname or "").endswith(".hf.jobs")
+        token = os.environ.get("HF_TOKEN") if is_jobs else None
+        endpoint_headers = {"Authorization": f"Bearer {token}"} if token else None
+        detected_model, served_name = resolve_endpoint_model(
+            endpoint_url, endpoint_headers, model_id, served_name
+        )
+        # Prefer the live server's checkpoint id unless the user explicitly overrode --model.
+        if args.model == MODEL:
+            model_id = detected_model
+    else:
         check_local_serving_prereqs()
 
     import pyarrow as pa
@@ -453,7 +499,7 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
             )
         }
         data = {
-            "model": SERVING["served_name"],
+            "model": served_name,
             "transcript_mode": args.transcript_mode,
         }
         if args.language:
@@ -528,12 +574,8 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
         print("COHERE_TRANSCRIBE_2_SATURATE " + stats.to_json(), flush=True)
         return stats
 
-    if args.endpoint:
-        endpoint_url = args.endpoint.rstrip("/")
-        url = urlparse(endpoint_url)
-        is_jobs = url.scheme == "https" and (url.hostname or "").endswith(".hf.jobs")
-        token = os.environ.get("HF_TOKEN") if is_jobs else None
-        stats = run(endpoint_url, {"Authorization": f"Bearer {token}"} if token else None)
+    if endpoint_url:
+        stats = run(endpoint_url, endpoint_headers)
     else:
         for k, v in SERVING["env"].items():
             os.environ.setdefault(k, v)

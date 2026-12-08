@@ -21,7 +21,7 @@ hf jobs run --detach --expose 8000 --flavor a10g-small -s HF_TOKEN --timeout 2h 
     --trust-remote-code --gpu-memory-utilization 0.85 --host 0.0.0.0 --port 8000
 ```
 
-Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`):
+Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`). Export `HF_TOKEN` first (`export HF_TOKEN=$(hf auth token)`) — `hf auth login` alone does not set `$HF_TOKEN` for `curl` or `--endpoint`:
 
 ```bash
 curl -X POST https://<job_id>--8000.hf.jobs/v1/audio/transcriptions \
