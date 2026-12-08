@@ -116,7 +116,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `rolm-ocr.py`, `smoldocling-ocr.py`, `numarkdown-ocr.py`, `qianfan-ocr.py`, `firered-ocr.py`, `abot-ocr.py`, `olmocr2-vllm.py`, `dots-mocr.py` | ✅ | vLLM | varies | see `README.md` for flags |
 | `falcon-ocr.py`, `falcon-ocr-bucket.py` | ✅ | falcon-perception | a10g-small | **v1, revision-pinned** (root repo became v1.5 in place); `falcon-ocr.py` frozen — see gotcha |
 | `falcon-ocr-1.5.py` | ✅ | falcon-perception | a10g-small | v1.5 release head, revision-pinned; active — see gotcha |
-| `pp-ocrv6.py`, `pp-doclayout.py` | ✅ | PaddleOCR / PaddleX | l4x1 | classical det+rec; dataset **or** bucket I/O |
+| `pp-ocrv6.py`, `pp-doclayout.py` | ✅+image | PaddleOCR 3.8 / PaddleX (`cr.hf.co/uv-scripts/paddleocr:3.8-cu129`, cu129) | t4-small | classical det+rec / layout; shared cu129 image (T4/A10G/Blackwell); dataset **or** bucket I/O |
 | `ocria-nano.py` | 🧪 | LiteParse (CPU) | cpu-upgrade | 8.1M-param det+rec+layout pipeline; no GPU path; modified OpenRAIL-M weights |
 
 **License note:** Surya and `lift` ship code as Apache-2.0 but **weights under a modified OpenRAIL-M**

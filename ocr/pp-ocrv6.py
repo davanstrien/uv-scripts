@@ -1,36 +1,17 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "paddlepaddle-gpu>=3.0.0",
-#     "paddleocr>=3.7.0",
-#     "paddlex[ocr]>=3.7.0",
-#     "opencv-contrib-python-headless",
-#     "datasets>=3.1.0",
-#     "huggingface-hub",
+#     "datasets>=4.0.0",
+#     "huggingface-hub>=1.6.0",
 #     "pillow",
 #     "numpy",
 #     "tqdm",
 # ]
 #
-# [tool.uv]
-# # PaddleOCR/PaddleX pull in opencv-contrib-python (full) which needs system
-# # libGL.so.1 — not present in the slim uv-on-bookworm image used by HF Jobs.
-# # Swap to the headless cv2 variant (same `import cv2`, no GUI deps). A matching
-# # importlib.metadata patch in main() makes paddlex recognise the headless name.
-# override-dependencies = [
-#     "opencv-contrib-python ; python_version < '0'",
-#     "opencv-python ; python_version < '0'",
-# ]
-#
-# [[tool.uv.index]]
-# name = "paddle"
-# url = "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
-# explicit = true
-#
-# [tool.uv.sources]
-# paddlepaddle-gpu = { index = "paddle" }
-#
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/paddleocr:3.8-cu129"
+# python = "/usr/local/bin/python3"
+# env = { PYTHONPATH = "/usr/local/lib/python3.12/site-packages" }
 # flavor = "t4-small"
 # secrets = ["HF_TOKEN"]
 # ///
@@ -66,6 +47,7 @@ which needs `hf` CLI 1.32+):
         --model-tier medium --max-samples 10
 
 Models: PaddlePaddle/PP-OCRv6_<tier>_det + PP-OCRv6_<tier>_rec
+Image: https://huggingface.co/containers/uv-scripts/paddleocr (Dockerfile in images/paddleocr/)
 Blog: https://huggingface.co/blog/PaddlePaddle/pp-ocrv6
 """
 
@@ -897,36 +879,18 @@ def main(args: argparse.Namespace) -> None:
     completed = sink.already_done()
 
     # ---------- model ----------
-    # PaddleX gates `import cv2` at module load time on
-    # `is_dep_available("opencv-contrib-python")`, which checks
-    # `importlib.metadata.version(...)`. We ship `opencv-contrib-python-headless`
-    # (same `cv2`, no system libGL.so.1 needed) — but that's a different
-    # distribution name, so the gate fails and the OCR pipeline's `ocr` extra
-    # check returns False. Patch the metadata lookup to alias the GUI cv2 distros
-    # to the headless variant before importing paddleocr; this lets paddlex's own
-    # `import cv2` succeed and `is_extra_available('ocr')` return True.
-    import importlib.metadata as _metadata
-
-    _orig_metadata_version = _metadata.version
-
-    def _patched_metadata_version(dep_name):
-        if dep_name in ("opencv-contrib-python", "opencv-python"):
-            for headless_alias in (
-                "opencv-contrib-python-headless",
-                "opencv-python-headless",
-            ):
-                try:
-                    return _orig_metadata_version(headless_alias)
-                except _metadata.PackageNotFoundError:
-                    continue
-        return _orig_metadata_version(dep_name)
-
-    _metadata.version = _patched_metadata_version
-
     # Silence the connectivity check for speed (not needed in a Job)
     os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
-    from paddleocr import PaddleOCR
+    try:
+        from paddleocr import PaddleOCR
+    except ImportError as exc:
+        sys.exit(
+            f"paddleocr not found ({exc}). Run via `hf jobs uv run` (which uses "
+            "cr.hf.co/uv-scripts/paddleocr:3.8-cu129 from [tool.hf-jobs]), or pass "
+            "--image cr.hf.co/uv-scripts/paddleocr:3.8-cu129 --python /usr/local/bin/python3 "
+            "-e PYTHONPATH=/usr/local/lib/python3.12/site-packages."
+        )
 
     ocr = PaddleOCR(
         text_detection_model_name=det_model,

@@ -50,8 +50,8 @@ Tiered: 7 of 64 recipes with a header.
 | `ocr/ovis-ocr2.py` | — | `vllm/vllm-openai:v0.29.0` | latest | 2026-11-06 | [pass](https://huggingface.co/jobs/davanstrien/6aedd70cc78863f9c6346083) |
 | `ocr/paddleocr-vl-1.6.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `ocr/paddleocr-vl-1.8.py` | — | `cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0` | latest | never |  |
-| `ocr/pp-doclayout.py` | — | default | latest | never |  |
-| `ocr/pp-ocrv6.py` | — | default | latest | never |  |
+| `ocr/pp-doclayout.py` | — | `cr.hf.co/uv-scripts/paddleocr:3.8-cu129` | latest | never |  |
+| `ocr/pp-ocrv6.py` | — | `cr.hf.co/uv-scripts/paddleocr:3.8-cu129` | latest | never |  |
 | `ocr/qianfan-ocr.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `ocr/surya-ocr-bucket.py` | — | `vllm/vllm-openai:v0.20.1` | latest | never |  |
 | `ocr/surya-ocr.py` | — | `vllm/vllm-openai:v0.20.1` | latest | 2026-11-26 | [pass](https://huggingface.co/jobs/davanstrien/6b07e7fad91f621b930a2e44) |
