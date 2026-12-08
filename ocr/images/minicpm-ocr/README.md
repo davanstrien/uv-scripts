@@ -1,15 +1,15 @@
-# cr.hf.co/davanstrien/minicpm-ocr
+# cr.hf.co/uv-scripts/minicpm-ocr
 
 Runtime image for [`../../minicpm-ocr.py`](../../minicpm-ocr.py), public on the Hugging Face
-container registry: https://huggingface.co/containers/davanstrien/minicpm-ocr
+container registry: https://huggingface.co/containers/uv-scripts/minicpm-ocr
 
 | Tag | Digest |
 |---|---|
-| `1.0-vllm-5d35ce3` (also `latest`) | `sha256:2fb9a09980abecb3102b99b0685b57b4ecde22702b3a441c03fab22e30239aea` |
+| `1.0-vllm-5d35ce3` (also `latest`) | `sha256:868243197c7a556e3ffceb727cf553ea56bac3aa2ed3650d18a3548bfb1b6473` |
 
-Built with kaniko on an HF CPU Job (`cpu-upgrade`, about 20 minutes),
-pushed to `cr.hf.co`. The published digest was built before `sdk-requirements.lock` existed;
-the lock is that image's `/opt/sdk` environment (`uv pip freeze`), so a rebuild reproduces it. Why a custom image: MiniCPM-OCR's architecture is in vLLM main but not in a
+Built from this `Dockerfile` and `sdk-requirements.lock` on an HF CPU Job (`cpu-upgrade`, ~12.5 minutes)
+with `ghcr.io/osscontainertools/kaniko:v1.29.3-debug` (`FF_KANIKO_SHARED_BASE_CACHE=false`) and pushed to `cr.hf.co`.
+Why a custom image: MiniCPM-OCR's architecture is in vLLM main but not in a
 vLLM release yet, and the SDK needs PaddlePaddle in its own environment. Drop it for a stock
 `vllm/vllm-openai` tag plus a pip-installed SDK once a vLLM release has the architecture.
 

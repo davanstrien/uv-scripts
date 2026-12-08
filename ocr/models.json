@@ -247,18 +247,18 @@
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
     "params": "0.9B (+ PP-DocLayoutV4)",
     "backend": "paddleocr[doc-parser] + in-job vllm serve",
-    "image": "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
     "task": "ocr (two-stage document parsing)",
     "output": "structured markdown (headings, HTML tables, LaTeX formulas, image boxes); --save-blocks adds layout_blocks JSON",
     "license": "apache-2.0",
-    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve (v0.30.0; card uses v0.19.0). Card page-level scores (run with --use-layout-deform): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0 (stock vllm/vllm-openai:v0.30.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
+    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve (v0.30.0; card uses v0.19.0). Card page-level scores (run with --use-layout-deform): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0 (stock vllm/vllm-openai:v0.30.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
     "languages": {
       "evidence": "multilingual-unspecified",
       "notes": "Card does not state a total language count. Evaluates 17-language MDPBench (91.02) and 8 named Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
     },
     "support": "core",
     "jobs": {
-      "image": "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+      "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
       "flavor": "a10g-small",
       "timeout": "4h",
       "secrets": [
@@ -968,7 +968,7 @@
     "model_id": "openbmb/MiniCPM-OCR-1.0",
     "params": "1.3B",
     "backend": "in-job vLLM (nightly) + OpenBMB's minicpm-ocr SDK (PP-DocLayoutV3 layout, per-region prompts, Markdown assembly)",
-    "image": "cr.hf.co/davanstrien/minicpm-ocr:1.0-vllm-5d35ce3",
+    "image": "cr.hf.co/uv-scripts/minicpm-ocr:1.0-vllm-5d35ce3",
     "task": "ocr (page images -> Markdown; tables as HTML, formulas as LaTeX); Hub dataset or Bucket/folder I/O",
     "output": "dataset mode: markdown + markdown_status columns; Bucket/folder mode: one .md per image (failed pages not written, re-run retries)",
     "license": "apache-2.0",
@@ -984,7 +984,7 @@
     },
     "support": "experimental",
     "jobs": {
-      "image": "cr.hf.co/davanstrien/minicpm-ocr:1.0-vllm-5d35ce3",
+      "image": "cr.hf.co/uv-scripts/minicpm-ocr:1.0-vllm-5d35ce3",
       "flavor": "a10g-large",
       "timeout": "2h",
       "secrets": [
@@ -1269,7 +1269,7 @@
     "model_id": "PaddlePaddle/HPD-Parsing",
     "params": "1B",
     "backend": "saturate (in-job vllm serve from Paddle's vLLM fork 0.17.1+hpdparsing: request forking + P-MTP speculative decoding)",
-    "image": "cr.hf.co/davanstrien/hpd-parsing-vllm:87496aa5-uv0.13.6",
+    "image": "cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6",
     "task": "ocr | layout",
     "output": "markdown + hpd_blocks (per-block type, bbox, text; bbox 0-1000 NORMALIZED, not pixels) + raw + looped_blocks",
     "license": "apache-2.0",
@@ -1286,7 +1286,7 @@
     "support": "experimental",
     "support_note": "Dense pages loop: filter on looped_blocks == 0. Check a sample of your own pages.",
     "jobs": {
-      "image": "cr.hf.co/davanstrien/hpd-parsing-vllm:87496aa5-uv0.13.6",
+      "image": "cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6",
       "flavor": "l4x1",
       "timeout": "2h",
       "secrets": [

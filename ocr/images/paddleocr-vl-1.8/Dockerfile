@@ -1,4 +1,4 @@
-# PaddleOCR-VL-1.8 two-stage runtime for Hugging Face Jobs: cr.hf.co/davanstrien/paddleocr-vl-1.8
+# PaddleOCR-VL-1.8 two-stage runtime for Hugging Face Jobs: cr.hf.co/uv-scripts/paddleocr-vl-1.8
 #
 # - Stock vllm/vllm-openai:v0.30.0 (amd64 digest-pinned) provides `vllm serve` for the 0.9B VLM.
 # - Isolated `/opt/paddle` venv holds PaddlePaddle GPU 3.4.0 (cu129 — supports Ampere, Ada, Hopper,

@@ -31,7 +31,7 @@ Tiered: 7 of 64 recipes with a header.
 | `ocr/glm-ocr.py` | — | `vllm/vllm-openai:v0.30.0` | latest | never |  |
 | `ocr/granite-docling-v2-bucket.py` | — | default | latest | never |  |
 | `ocr/granite-docling-v2-saturate.py` | — | default | latest | never |  |
-| `ocr/hpd-parsing-saturate.py` | — | `cr.hf.co/davanstrien/hpd-parsing-vllm:87496aa5-uv0.13.6` | latest | never |  |
+| `ocr/hpd-parsing-saturate.py` | — | `cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6` | latest | never |  |
 | `ocr/hunyuan-ocr-1.5.py` | — | `vllm/vllm-openai:v0.24.0` | latest | 2026-11-06 | [pass](https://huggingface.co/jobs/davanstrien/6aedd708c78863f9c634607e) |
 | `ocr/jina-ocr-v1.py` | — | default | latest | never |  |
 | `ocr/lfm2-extract.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
@@ -41,7 +41,7 @@ Tiered: 7 of 64 recipes with a header.
 | `ocr/lighton-ocr3-live.py` | — | `vllm/vllm-openai:v0.30.0` | latest | 2026-11-10 | [pass](https://huggingface.co/jobs/davanstrien/6af35d729737d9a9e0913810) |
 | `ocr/lighton-ocr3-saturate.py` | — | `vllm/vllm-openai:v0.30.0` | latest | never |  |
 | `ocr/lighton-ocr3.py` | — | `vllm/vllm-openai:v0.30.0` | latest | 2026-11-18 | [pass](https://huggingface.co/jobs/davanstrien/6afde06ee41aae15936caccc) |
-| `ocr/minicpm-ocr.py` | — | `cr.hf.co/davanstrien/minicpm-ocr:1.0-vllm-5d35ce3` | latest | never |  |
+| `ocr/minicpm-ocr.py` | — | `cr.hf.co/uv-scripts/minicpm-ocr:1.0-vllm-5d35ce3` | latest | never |  |
 | `ocr/nuextract3.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `ocr/ocr-vllm-judge.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `ocr/ocria-nano.py` | — | default | latest | never |  |
@@ -49,7 +49,7 @@ Tiered: 7 of 64 recipes with a header.
 | `ocr/ovis-ocr2-saturate.py` | — | `vllm/vllm-openai:v0.22.1` | latest | never |  |
 | `ocr/ovis-ocr2.py` | — | `vllm/vllm-openai:v0.29.0` | latest | 2026-11-06 | [pass](https://huggingface.co/jobs/davanstrien/6aedd70cc78863f9c6346083) |
 | `ocr/paddleocr-vl-1.6.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
-| `ocr/paddleocr-vl-1.8.py` | — | `cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0` | latest | never |  |
+| `ocr/paddleocr-vl-1.8.py` | — | `cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0` | latest | never |  |
 | `ocr/pp-doclayout.py` | — | default | latest | never |  |
 | `ocr/pp-ocrv6.py` | — | default | latest | never |  |
 | `ocr/qianfan-ocr.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
@@ -62,7 +62,7 @@ Tiered: 7 of 64 recipes with a header.
 | `ocr/unlimited-ocr2.py` | — | `lmsysorg/sglang:v0.5.20-cu130` | latest | never |  |
 | `ocr/xiaomi-ocr-0-saturate.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `transcription/nemotron-transcribe-saturate.py` | — | `hongccc/sglang-omni@06ed306707bc` | latest | never |  |
-| `transcription/nemotron-transcribe.py` | — | `cr.hf.co/davanstrien/nemotron-transcribe:v0.32.0-nemo-7b05f096d54d` | latest | never |  |
+| `transcription/nemotron-transcribe.py` | — | `cr.hf.co/uv-scripts/nemotron-transcribe:v0.32.0-nemo-7b05f096d54d` | latest | never |  |
 | `video/marlin-caption.py` | — | `vllm/vllm-openai:v0.32.0` | latest | never |  |
 | `video/qwen38-caption.py` | — | `vllm/vllm-openai:v0.32.0` | latest | never |  |
 | `vllm/classify-dataset.py` | — | `vllm/vllm-openai:v0.32.0` | latest | never |  |
