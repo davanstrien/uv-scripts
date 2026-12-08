@@ -105,8 +105,8 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `unlimited-ocr2.py` | ✅+image | SGLang (Baidu wheel) on `lmsysorg/sglang:v0.5.20-cu130` | rtx-pro-6000 | 16-page windows; ≥48 GB GPU |
 | `unlimited-ocr2-saturate.py` | 🧪+image | same | rtx-pro-6000 | tuned/experimental: repair pass, JP2 fast decode, PDFs |
 | `unlimited-ocr2-live.py` | 🧪+image | same | rtx-pro-6000 | experimental: minimal script + `--live-port` dashboard (streams the page being read) |
-| `hpd-parsing-saturate.py` | 🧪+image | saturate + Paddle's vLLM fork on `cr.hf.co/davanstrien/hpd-parsing-vllm` (vendor image + uv) | l4x1 | `markdown` + `hpd_blocks` + `looped_blocks` — see gotcha |
-| `minicpm-ocr.py` | 🧪+image | in-job vLLM nightly + minicpm-ocr SDK on `cr.hf.co/davanstrien/minicpm-ocr` | a10g-large | vendor pipeline; custom public image; dataset **or** bucket I/O (bucketbag), `markdown_status` |
+| `hpd-parsing-saturate.py` | 🧪+image | saturate + Paddle's vLLM fork on `cr.hf.co/uv-scripts/hpd-parsing-vllm` (vendor image + uv) | l4x1 | `markdown` + `hpd_blocks` + `looped_blocks` — see gotcha |
+| `minicpm-ocr.py` | 🧪+image | in-job vLLM nightly + minicpm-ocr SDK on `cr.hf.co/uv-scripts/minicpm-ocr` | a10g-large | vendor pipeline; custom public image; dataset **or** bucket I/O (bucketbag), `markdown_status` |
 | `surya-ocr.py` | ✅+image | vLLM `:v0.20.1` | l4x1 | offline backend inject; site-packages PYTHONPATH |
 | `surya-ocr-bucket.py` | ✅+image | vLLM `:v0.20.1` | l4x1 | bucket I/O; pin `surya-ocr==0.20.0` |
 | `lift-extract.py` | ✅ | hf / vLLM | a100-large | schema-constrained extraction; naming gotcha |
@@ -189,7 +189,7 @@ robust on hard/degraded scans**. Serving setup (SGLang pin `lmsysorg/sglang:v0.5
 architecture as 1.5/1.6 (supported natively by `vllm/vllm-openai:v0.30.0`), paired with Stage-1
 `PaddlePaddle/PP-DocLayoutV4` (137 MB, pulled from HF Hub via `PADDLE_PDX_MODEL_SOURCE=huggingface`).
 Measured/learned 2026-12-03:
-- **Why a custom image (`cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0`):** `paddlepaddle-gpu==3.3.1`
+- **Why a custom image (`cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0`):** `paddlepaddle-gpu==3.3.1`
   from Paddle's `cu126` index silently returns garbage/0 blocks on Blackwell (`sm_120`, `rtx-pro-6000`),
   whereas `paddlepaddle-gpu==3.4.0` from `cu129` works across Ampere, Ada, Hopper, and Blackwell — but
   is a 3.1 GiB download from `paddlepaddle.org.cn` (6–11 min cold start per job). Baking `/opt/paddle`
@@ -242,7 +242,7 @@ require) against `vllm serve` started in the job. Measured/learned 2026-10-27:
 Inside: CUDA 12.8.1, python3.10 venv at `/home/hpd/venv` first on `PATH`, user `hpd`, FlashInfer.
 Measured 2026-07-27 and 2026-11-05:
 1. **No `uv` in Paddle's image**, which `hf jobs uv run` needs. The header uses
-   `cr.hf.co/davanstrien/hpd-parsing-vllm`: Paddle's image (digest-pinned) plus one layer with `uv`/`uvx`
+   `cr.hf.co/uv-scripts/hpd-parsing-vllm`: Paddle's image (digest-pinned) plus one layer with `uv`/`uvx`
    (`images/hpd-parsing/build.sh`, `crane append` on a CPU Job, ~7 min; public). To rebuild after a Paddle
    update, change `BASE_DIGEST` in `build.sh`. The docstring keeps a `hf jobs run … bash -lc 'pip install uv
    && uv run …'` command for Paddle's image directly.

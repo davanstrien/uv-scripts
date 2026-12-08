@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "cr.hf.co/davanstrien/hpd-parsing-vllm:87496aa5-uv0.13.6"
+# image = "cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6"
 # flavor = "l4x1"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
@@ -27,7 +27,7 @@ adaptive concurrency, resumable parquet output and durable error rows.
 
 NEEDS PADDLE'S vLLM FORK. Forking is a scheduler feature of Paddle's vLLM fork
 (`0.17.1+hpdparsing`), which ships in their registry image. The [tool.hf-jobs]
-header above names `cr.hf.co/davanstrien/hpd-parsing-vllm`: Paddle's image
+header above names `cr.hf.co/uv-scripts/hpd-parsing-vllm`: Paddle's image
 (`latest-nvidia-gpu`, pinned by digest, built 2026-07-16) plus `uv`, which their
 image lacks. Build script and digest: images/hpd-parsing/ in the uv-scripts repo.
 Run on HF Jobs (`hf` CLI 1.32+ reads image, flavor, timeout and secrets from the
@@ -126,7 +126,7 @@ SERVING = {
     "model": "PaddlePaddle/HPD-Parsing",
     "revision": "91de80054c23ab4238e3d7073fa2b83c2a7e301e",
     "served_model_name": "HPD-Parsing",
-    "image": "cr.hf.co/davanstrien/hpd-parsing-vllm:87496aa5-uv0.13.6",
+    "image": "cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6",
     "base_image": (
         "ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/hpd-parsing-vllm"
         "@sha256:87496aa5dd702a7df6c70bb00c29d5bf8d1a0f0505d66b613fafa6f71cd72de2"

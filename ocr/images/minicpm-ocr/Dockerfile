@@ -1,4 +1,4 @@
-# MiniCPM-OCR 1.0 runtime for Hugging Face Jobs: cr.hf.co/davanstrien/minicpm-ocr
+# MiniCPM-OCR 1.0 runtime for Hugging Face Jobs: cr.hf.co/uv-scripts/minicpm-ocr
 #
 # - vLLM nightly 5d35ce3 (27 Oct 2026). MiniCPMOcrForConditionalGeneration landed in vLLM main on
 #   23 Oct (18343393b4, the commit OpenBMB's install.sh builds from source) and is not in a

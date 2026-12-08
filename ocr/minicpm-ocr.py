@@ -8,7 +8,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "cr.hf.co/davanstrien/minicpm-ocr:1.0-vllm-5d35ce3"
+# image = "cr.hf.co/uv-scripts/minicpm-ocr:1.0-vllm-5d35ce3"
 # flavor = "a10g-large"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
@@ -38,7 +38,7 @@ failed regions is not, and is listed at the end, so re-running the same command 
 with a `.md` already are skipped). In dataset mode every row gets a `markdown_status`: `ok`,
 `partial_failed` (some regions failed; the text is kept), `failed` or `error: ...` (no text).
 
-Runtime image (from the [tool.hf-jobs] header): cr.hf.co/davanstrien/minicpm-ocr, built from
+Runtime image (from the [tool.hf-jobs] header): cr.hf.co/uv-scripts/minicpm-ocr, built from
 images/minicpm-ocr/Dockerfile. It holds:
 - vLLM nightly 5d35ce3. MiniCPMOcrForConditionalGeneration landed in vLLM main on 23 Oct 2026
   and is not in a release yet. Drop the custom image for a stock vllm/vllm-openai tag once a
@@ -57,7 +57,7 @@ numbers, headers, footers, footnotes and side notes but leaves them out of the M
 
 Model: https://huggingface.co/openbmb/MiniCPM-OCR-1.0
 SDK: https://github.com/OpenBMB/MiniCPM-OCR
-Image: https://huggingface.co/containers/davanstrien/minicpm-ocr
+Image: https://huggingface.co/containers/uv-scripts/minicpm-ocr
 """
 
 import argparse
@@ -90,7 +90,7 @@ SDK_PYTHON = "/opt/sdk/bin/python"
 LAYOUT_MODEL_DIR = "/opt/minicpm-ocr-assets/models/PP-DocLayoutV3_infer"
 # minicpm-ocr SDK 1.0.1 markdown_assembly.ignore_labels: read by the model, left out of the Markdown
 SDK_IGNORED_LABELS = ["number", "footnote", "header", "footer", "aside_text"]
-IMAGE_TAG = "cr.hf.co/davanstrien/minicpm-ocr:1.0-vllm-5d35ce3"
+IMAGE_TAG = "cr.hf.co/uv-scripts/minicpm-ocr:1.0-vllm-5d35ce3"
 BUCKET_SCHEME = "hf://buckets/"
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".jp2"}
 

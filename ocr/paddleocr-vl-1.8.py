@@ -8,7 +8,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0"
+# image = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -22,7 +22,7 @@ by per-region recognition against an in-job `vllm serve` instance of
 `PaddlePaddle/PaddleOCR-VL-1.8` (0.9B). Outputs structured Markdown with headings, HTML tables,
 LaTeX formulas, and image placeholders, plus optional parsed layout blocks JSON.
 
-Run on HF Jobs. Its [tool.hf-jobs] header declares the public `cr.hf.co/davanstrien/paddleocr-vl-1.8`
+Run on HF Jobs. Its [tool.hf-jobs] header declares the public `cr.hf.co/uv-scripts/paddleocr-vl-1.8`
 runtime image (`vllm/vllm-openai:v0.30.0` plus an isolated `/opt/paddle` venv holding
 `paddlepaddle-gpu==3.4.0` cu129 and `paddleocr[doc-parser]==3.8.0`), GPU flavor, and `HF_TOKEN`
 secret (`hf` CLI 1.32+). Flags on the command line override the header:
@@ -41,7 +41,7 @@ save structured layout blocks:
       <input-dataset> <output-dataset> --use-layout-deform --keep-labels footnote aside_text --save-blocks
 
 Model: PaddlePaddle/PaddleOCR-VL-1.8 (0.9B VLM) + PaddlePaddle/PP-DocLayoutV4 (Apache-2.0)
-Image: https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8 (Dockerfile in images/paddleocr-vl-1.8/)
+Image: https://huggingface.co/containers/uv-scripts/paddleocr-vl-1.8 (Dockerfile in images/paddleocr-vl-1.8/)
 - Card pipeline scores (reported with `use_layout_deform=True`; pass `--use-layout-deform` to
   reproduce): 97.44 OmniDocBench v1.6, 94.67 Real5-OmniDocBench, 91.02 MDPBench (17 languages),
   91.18 Wild-OmniDocBench, 0.868 CMLOCRBench (8 Chinese ethnic-minority languages).
@@ -89,7 +89,7 @@ logger = logging.getLogger(__name__)
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8.py"
 DEFAULT_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 SERVED_MODEL_NAME = "PaddleOCR-VL-1.8-0.9B"
-IMAGE = "cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0"
+IMAGE = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0"
 DEFAULT_PADDLE_PYTHON = "/opt/paddle/bin/python"
 
 # Region labels PaddleOCR-VL-1.8.yaml drops from res.markdown by default even though Stage 2

@@ -1,15 +1,14 @@
-# cr.hf.co/davanstrien/paddleocr-vl-1.8
+# cr.hf.co/uv-scripts/paddleocr-vl-1.8
 
 Runtime image for [`../../paddleocr-vl-1.8.py`](../../paddleocr-vl-1.8.py), public on the Hugging Face
-container registry: https://huggingface.co/containers/davanstrien/paddleocr-vl-1.8
+container registry: https://huggingface.co/containers/uv-scripts/paddleocr-vl-1.8
 
 | Tag | Digest |
 |---|---|
-| `1.8-vllm-0.30.0` (also `latest`) | `sha256:81e57adef09376105da4fe02159f322832e3e2124e9f7fe4cb365082992d84c0` |
+| `1.8-vllm-0.30.0` (also `latest`) | `sha256:94c064930127fd8dda0fa589dd79662037c45d21d80dc7abed89bf33a8f0fb14` |
 
-Built with kaniko on an HF CPU Job (`cpu-upgrade`, about 16 minutes) and pushed to `cr.hf.co`.
-The published digest was built before `paddle-requirements.lock` existed; the lockfile is that image's
-`/opt/paddle` environment (`uv pip freeze`), so a rebuild reproduces it (`uv pip install --no-deps`).
+Built from this `Dockerfile` and `paddle-requirements.lock` on an HF CPU Job (`cpu-upgrade`, ~12 minutes)
+with `ghcr.io/osscontainertools/kaniko:v1.29.3-debug` (`FF_KANIKO_SHARED_BASE_CACHE=false`) and pushed to `cr.hf.co`.
 
 Why a custom image:
 - Stock `vllm/vllm-openai:v0.30.0` serves `PaddlePaddle/PaddleOCR-VL-1.8` natively, while PaddleOCR's
