@@ -1,9 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "paddlepaddle-gpu>=3.0.0",
-#     "paddleocr>=3.0.0",
-#     "opencv-contrib-python-headless",
 #     "datasets>=4.0.0",
 #     "huggingface-hub>=1.6.0",
 #     "pyarrow>=15.0",
@@ -12,24 +9,10 @@
 #     "tqdm",
 # ]
 #
-# [tool.uv]
-# # PaddleOCR/PaddleX pull in opencv-contrib-python (full) which needs system
-# # libGL.so.1 — not present in the slim uv-on-bookworm image used by HF Jobs.
-# # Swap to the headless cv2 variant (same `import cv2`, no GUI deps).
-# override-dependencies = [
-#     "opencv-contrib-python ; python_version < '0'",
-#     "opencv-python ; python_version < '0'",
-# ]
-#
-# [[tool.uv.index]]
-# name = "paddle"
-# url = "https://www.paddlepaddle.org.cn/packages/stable/cu126/"
-# explicit = true
-#
-# [tool.uv.sources]
-# paddlepaddle-gpu = { index = "paddle" }
-#
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/paddleocr:3.8-cu129"
+# python = "/usr/local/bin/python3"
+# env = { PYTHONPATH = "/usr/local/lib/python3.12/site-packages" }
 # flavor = "t4-small"
 # secrets = ["HF_TOKEN"]
 # ///
@@ -55,7 +38,8 @@ Output schema (column `layout` is a JSON string):
 
 Coordinates are in the original input-image pixel space.
 
-Example commands (the [tool.hf-jobs] header sets flavor + secrets; needs `hf` CLI 1.32+):
+Example commands (the [tool.hf-jobs] header sets the shared cr.hf.co/uv-scripts/paddleocr:3.8-cu129
+image, flavor and secrets; needs `hf` CLI 1.32+; Dockerfile in images/paddleocr/):
 
   # Dataset -> dataset (smoke test)
   hf jobs uv run https://huggingface.co/datasets/uv-scripts/ocr/raw/main/pp-doclayout.py \\
@@ -948,33 +932,17 @@ def main(args: argparse.Namespace) -> None:
             f"Invalid model {args.model_name!r}. Choose from: {VALID_MODELS}"
         )
     logger.info(f"Loading PaddleOCR LayoutDetection model: {args.model_name} on {device}")
-    # PaddleX gates `import cv2` at module load time on
-    # `is_dep_available("opencv-contrib-python")`, which checks
-    # `importlib.metadata.version(...)`. We ship `opencv-contrib-python-headless`
-    # (same `cv2`, no system libGL.so.1 needed) — but that's a different
-    # distribution name, so the gate fails and `cv2` is never bound, causing
-    # NameErrors deep inside paddlex modules. Patch the metadata lookup to
-    # alias the GUI cv2 distros to the headless variant before importing
-    # paddleocr; this lets paddlex's own `import cv2` succeed naturally.
-    import importlib.metadata as _metadata
+    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
-    _orig_metadata_version = _metadata.version
-
-    def _patched_metadata_version(dep_name):
-        if dep_name in ("opencv-contrib-python", "opencv-python"):
-            for headless_alias in (
-                "opencv-contrib-python-headless",
-                "opencv-python-headless",
-            ):
-                try:
-                    return _orig_metadata_version(headless_alias)
-                except _metadata.PackageNotFoundError:
-                    continue
-        return _orig_metadata_version(dep_name)
-
-    _metadata.version = _patched_metadata_version
-
-    from paddleocr import LayoutDetection
+    try:
+        from paddleocr import LayoutDetection
+    except ImportError as exc:
+        sys.exit(
+            f"paddleocr not found ({exc}). Run via `hf jobs uv run` (which uses "
+            "cr.hf.co/uv-scripts/paddleocr:3.8-cu129 from [tool.hf-jobs]), or pass "
+            "--image cr.hf.co/uv-scripts/paddleocr:3.8-cu129 --python /usr/local/bin/python3 "
+            "-e PYTHONPATH=/usr/local/lib/python3.12/site-packages."
+        )
 
     model = LayoutDetection(model_name=args.model_name, device=device)
 

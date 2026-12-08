@@ -67,11 +67,17 @@
     },
     "support": "core",
     "jobs": {
+      "image": "cr.hf.co/uv-scripts/paddleocr:3.8-cu129",
+      "python": "/usr/local/bin/python3",
+      "env": {
+        "PYTHONPATH": "/usr/local/lib/python3.12/site-packages"
+      },
       "flavor": "t4-small",
       "secrets": [
         "HF_TOKEN"
       ]
-    }
+    },
+    "image": "cr.hf.co/uv-scripts/paddleocr:3.8-cu129"
   },
   "falcon-ocr.py": {
     "model_id": "tiiuae/Falcon-OCR",
@@ -1190,11 +1196,17 @@
     },
     "support": "tool",
     "jobs": {
+      "image": "cr.hf.co/uv-scripts/paddleocr:3.8-cu129",
+      "python": "/usr/local/bin/python3",
+      "env": {
+        "PYTHONPATH": "/usr/local/lib/python3.12/site-packages"
+      },
       "flavor": "t4-small",
       "secrets": [
         "HF_TOKEN"
       ]
-    }
+    },
+    "image": "cr.hf.co/uv-scripts/paddleocr:3.8-cu129"
   },
   "glm-ocr-v2.py": {
     "variant_of": "glm-ocr.py",
