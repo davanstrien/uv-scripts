@@ -81,6 +81,12 @@ TESTED_MODELS = {
         "timm/vit_base_patch16_224.augreg2_in21k_ft_in1k",
         "timm/convnext_small.in12k_ft_in1k",
     ],
+    "transcription/cohere-transcribe-2.py": [
+        "CohereLabs/cohere-transcribe-2.0-nano",
+    ],
+    "transcription/cohere-transcribe-2-saturate.py": [
+        "CohereLabs/cohere-transcribe-2.0-nano-vllm",
+    ],
 }
 
 # Left out of the Space until they run again.

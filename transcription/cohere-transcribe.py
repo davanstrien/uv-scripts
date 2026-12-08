@@ -12,7 +12,10 @@
 # ///
 
 """
-Transcribe audio files from a directory using Cohere Transcribe via transformers.
+Transcribe audio files from a directory using Cohere Transcribe v1 (03-2026) via transformers.
+
+Superseded by `cohere-transcribe-2.py` (Cohere Transcribe 2.0, ungated Apache 2.0,
+auto language detection, verbatim/clean modes, 10 ms word timestamps).
 
 Uses model.transcribe() which handles long-form audio automatically (chunking,
 overlap, reassembly). No nightly dependencies required.
