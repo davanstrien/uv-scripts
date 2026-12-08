@@ -21,17 +21,17 @@ hf jobs run --detach --expose 8000 --flavor a10g-small -s HF_TOKEN --timeout 2h 
     --trust-remote-code --gpu-memory-utilization 0.85 --host 0.0.0.0 --port 8000
 ```
 
-Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`). Export `HF_TOKEN` first (`export HF_TOKEN=$(hf auth token)`) — `hf auth login` alone does not set `$HF_TOKEN` for `curl` or `--endpoint`:
+Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`):
 
 ```bash
 curl -X POST https://<job_id>--8000.hf.jobs/v1/audio/transcriptions \
-    -H "Authorization: Bearer $HF_TOKEN" \
+    -H "Authorization: Bearer $(hf auth token)" \
     -F model=cohere -F transcript_mode=verbatim \
     -F response_format=verbose_json -F 'timestamp_granularities[]=word' \
     -F file=@speech.mp3
 ```
 
-Or drive a whole bucket against that live server from a laptop or CPU Job with `cohere-transcribe-2-saturate.py --endpoint`:
+Or drive a whole bucket against that live server from a laptop (uses your `hf auth login` token automatically) or a CPU Job (`-s HF_TOKEN`) with `cohere-transcribe-2-saturate.py --endpoint`:
 
 ```bash
 uv run https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe-2-saturate.py \

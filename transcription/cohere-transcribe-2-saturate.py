@@ -418,7 +418,12 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
     if endpoint_url:
         url = urlparse(endpoint_url)
         is_jobs = url.scheme == "https" and (url.hostname or "").endswith(".hf.jobs")
-        token = os.environ.get("HF_TOKEN") if is_jobs else None
+        if is_jobs:
+            from huggingface_hub import get_token
+
+            token = get_token()
+        else:
+            token = None
         endpoint_headers = {"Authorization": f"Bearer {token}"} if token else None
         detected_model, served_name = resolve_endpoint_model(
             endpoint_url, endpoint_headers, model_id, served_name
