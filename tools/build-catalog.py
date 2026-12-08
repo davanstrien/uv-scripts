@@ -388,7 +388,7 @@ def load_recipes():
                 has_model_option = any(argument["name"] == "--model" for argument in arguments)
                 if not command or not has_model_option:
                     sys.exit(f"TESTED_MODELS: {script} needs a command and a --model option")
-                recipes.append({**recipe, "models": [tested_model], "command": command_for_model(command, tested_model)})
+                recipes.append({**recipe, "models": [tested_model], "command": command_for_model(recipe["command"], tested_model)})
     return recipes
 
 

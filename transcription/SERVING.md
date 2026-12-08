@@ -17,8 +17,8 @@ hf jobs run --detach --expose 8000 --flavor a10g-small -s HF_TOKEN --timeout 2h 
     -e VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=700 \
     -e VLLM_MAX_AUDIO_DECODE_BYTES=536870912 \
     vllm/vllm-openai:cohere-asr-v2 -- \
-    CohereLabs/cohere-transcribe-2.0-vllm --served-model-name cohere \
-    --trust-remote-code --gpu-memory-utilization 0.85
+    vllm serve CohereLabs/cohere-transcribe-2.0-vllm --served-model-name cohere \
+    --trust-remote-code --gpu-memory-utilization 0.85 --host 0.0.0.0 --port 8000
 ```
 
 Query `/v1/audio/transcriptions` directly (supports `language` or omit for auto-detect, `transcript_mode=verbatim|clean`, and 80 ms word timestamps via `verbose_json`):

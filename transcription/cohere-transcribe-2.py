@@ -139,7 +139,7 @@ def get_audio_duration(file_path: Path) -> float | None:
         import librosa
 
         return float(librosa.get_duration(path=str(file_path)))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -177,7 +177,7 @@ def _uses_no_spaces(words: list[dict], language: str | None) -> bool:
 
 
 def format_srt_timestamp(seconds: float) -> str:
-    ms = max(0, int(round(seconds * 1000)))
+    ms = max(0, round(seconds * 1000))
     hours, rem = divmod(ms, 3_600_000)
     minutes, rem = divmod(rem, 60_000)
     secs, millis = divmod(rem, 1000)
@@ -545,7 +545,7 @@ HF Jobs (flavor, secrets and env come from [tool.hf-jobs]):
 
                 txt_path = output_dir / rel.with_suffix(".txt")
                 atomic_write_text(txt_path, text)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 failed += 1
                 err_msg = f"{type(exc).__name__}: {exc}"
                 logger.error(f"  {rel} FAILED: {err_msg}")

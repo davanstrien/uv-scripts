@@ -95,7 +95,7 @@ MODEL_ALIASES = {
 #   H100 kernel/cudagraph overrides from the card are omitted so the same command
 #   boots quickly (~70 s) on 24 GB cards (A10G/L4) as well as larger GPUs.
 SERVING = {
-    "model": MODEL,
+    "model": "CohereLabs/cohere-transcribe-2.0-vllm",
     "served_name": "cohere",
     "image": "vllm/vllm-openai:cohere-asr-v2",
     "serve_args": ["--trust-remote-code"],
@@ -195,7 +195,7 @@ def check_local_serving_prereqs() -> None:
     nvidia_smi = shutil.which("nvidia-smi")
     if nvidia_smi is None:
         sys.exit("Error: `nvidia-smi` not found — a CUDA GPU is required unless `--endpoint` is set.")
-    res = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True)
+    res = subprocess.run([nvidia_smi, "-L"], check=False, capture_output=True, text=True)
     if res.returncode != 0 or not res.stdout.strip():
         sys.exit("Error: No CUDA GPU detected by `nvidia-smi`. Pass `--endpoint` to run on CPU.")
 
