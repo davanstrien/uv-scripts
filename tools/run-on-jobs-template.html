@@ -403,6 +403,7 @@ const cfgInput = document.getElementById('cfg-input');
 const cfgPrivate = document.getElementById('cfg-private');
 const cfgDry = document.getElementById('cfg-dry');
 const cfgHideIncompat = document.getElementById('cfg-hide-incompat');
+const hideIncompatWrap = cfgHideIncompat.closest('label');
 const sampleBtns = [...document.querySelectorAll('.seg button')];
 const dsStatus = document.getElementById('ds-status');
 const dsInfoEl = document.getElementById('ds-info');
@@ -452,12 +453,14 @@ function modalityCompatible(item) {
 // While browsing (no search, no task filter, no incompat hide) each task shows its first 5 rows.
 function apply() {
   const q = input.value.trim().toLowerCase();
-  const hideIncompat = Boolean(detectedDs && cfgHideIncompat.checked);
+  const hasModality = Boolean(detectedDs && detectedDs.modality);
+  if (hideIncompatWrap) hideIncompatWrap.hidden = !hasModality;
+  const hideIncompat = Boolean(hasModality && cfgHideIncompat.checked);
   const browsing = q === '' && task === 'All' && !hideIncompat;
   let visible = 0;
   for (const item of items) {
     const compat = modalityCompatible(item);
-    item.classList.toggle('dimmed', Boolean(detectedDs && !compat));
+    item.classList.toggle('dimmed', Boolean(hasModality && !compat));
     const match = (task === 'All' || item.dataset.task === task)
       && item.dataset.text.includes(q)
       && (!hideIncompat || compat);
@@ -651,6 +654,7 @@ function scheduleInspect() {
   const isDataset = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw);
   if (!raw) {
     detectedDs = null;
+    cfgHideIncompat.checked = false;
     dsStatus.hidden = true;
     apply();
     rewriteAll();
@@ -658,6 +662,7 @@ function scheduleInspect() {
   }
   if (isLocal) {
     detectedDs = null;
+    cfgHideIncompat.checked = false;
     dsInfoEl.textContent = `Local folder ${raw} — substituted into bucket-mount recipes (-v ${raw}:/input:ro).`;
     dsStatus.hidden = false;
     apply();
@@ -666,6 +671,7 @@ function scheduleInspect() {
   }
   if (isBucket) {
     detectedDs = null;
+    cfgHideIncompat.checked = false;
     dsInfoEl.textContent = `Bucket ${raw} — substituted into bucket-compatible recipes.`;
     dsStatus.hidden = false;
     apply();
@@ -674,6 +680,7 @@ function scheduleInspect() {
   }
   if (!isDataset) {
     detectedDs = null;
+    cfgHideIncompat.checked = false;
     dsStatus.hidden = true;
     apply();
     rewriteAll();
@@ -772,6 +779,9 @@ function jumpToModel(modelId, smooth = false) {
   const key = modelId.trim().toLowerCase();
   const matches = items.filter(item => item.dataset.model === key);
   if (!matches.length) return false;
+  const q = input.value.trim().toLowerCase();
+  if (q && !matches.some(item => item.dataset.text.includes(q))) input.value = '';
+  if (detectedDs && cfgHideIncompat.checked && !matches.some(modalityCompatible)) cfgHideIncompat.checked = false;
   for (const item of matches) item.closest('section').dataset.expanded = '1';
   if (task !== 'All' && !matches.some(item => item.dataset.task === task)) {
     filters[0].click();
