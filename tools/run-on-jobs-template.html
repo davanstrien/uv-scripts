@@ -792,7 +792,7 @@ if (qKbd && !/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent ||
   qKbd.textContent = 'Ctrl K';
 }
 document.addEventListener('keydown', (e) => {
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     input.focus();
     input.select();
@@ -840,7 +840,38 @@ for (const button of filters) {
 }
 apply();
 
-function jumpToModel(modelId, smooth = false) {
+function parseHashModel(hashStr) {
+  const raw = (hashStr || '').replace(/^#/, '');
+  const m = raw.match(/(?:^|&)model=([^&]+)/);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]).trim(); } catch { return m[1].trim(); }
+}
+
+function modelLabel(item) {
+  return (item.querySelector('.name')?.textContent || item.dataset.model || '').trim();
+}
+
+let syncedModel = '';
+function syncModelUrl(modelName, fromQueryParam = false) {
+  const next = (modelName || '').trim();
+  if (next.toLowerCase() === syncedModel.toLowerCase()) return;
+  syncedModel = next;
+  if (fromQueryParam) return;
+  const hash = next ? `#model=${encodeURIComponent(next).replace(/%2F/g, '/')}` : '';
+  try {
+    const params = new URLSearchParams(location.search);
+    params.delete('model');
+    const qs = params.toString();
+    history.replaceState(null, '', `${location.pathname}${qs ? '?' + qs : ''}${hash}`);
+  } catch {}
+  if (window.parent !== window) {
+    try {
+      window.parent.postMessage({ hash }, 'https://huggingface.co');
+    } catch {}
+  }
+}
+
+function jumpToModel(modelId, smooth = false, fromQueryParam = false) {
   const key = modelId.trim().toLowerCase();
   const matches = items.filter(item => item.dataset.model === key);
   if (!matches.length) return false;
@@ -857,19 +888,36 @@ function jumpToModel(modelId, smooth = false) {
   } else {
     apply();
   }
-  for (const item of matches) item.querySelector('details').open = true;
+  syncModelUrl(modelLabel(matches[0]), fromQueryParam);
+  for (const item of matches) item.querySelector(':scope > details').open = true;
   matches[0].scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
   return true;
+}
+
+for (const item of items) {
+  const det = item.querySelector(':scope > details');
+  if (!det) continue;
+  det.addEventListener('toggle', () => {
+    const label = modelLabel(item);
+    if (det.open) {
+      syncModelUrl(label);
+    } else if (label.toLowerCase() === syncedModel.toLowerCase()) {
+      const other = items.find(li => !li.hidden && li.querySelector(':scope > details')?.open);
+      syncModelUrl(other ? modelLabel(other) : '');
+    }
+  });
 }
 
 for (const qp of document.querySelectorAll('.qpick')) {
   qp.addEventListener('click', () => jumpToModel(qp.dataset.jump, true));
 }
 
-// ?model=org/name opens the page at that model; also fall back to Hub model-page document.referrer.
+// #model=org/name or ?model=org/name opens the page at that model; fall back to Hub model-page document.referrer.
 function detectWantedModel() {
+  const hashModel = parseHashModel(location.hash);
+  if (hashModel) return { model: hashModel, source: 'hash' };
   const param = (new URLSearchParams(location.search).get('model') || '').trim();
-  if (param) return param;
+  if (param) return { model: param, source: 'query' };
   try {
     if (document.referrer) {
       const ref = new URL(document.referrer);
@@ -877,22 +925,34 @@ function detectWantedModel() {
         const parts = ref.pathname.replace(/^\/+|\/+$/g, '').split('/');
         const skip = new Set(['spaces', 'datasets', 'docs', 'collections', 'settings', 'blog', 'papers', 'models', 'organizations', 'tasks', 'containers', 'buckets']);
         if (parts.length >= 2 && !skip.has(parts[0])) {
-          return `${parts[0]}/${parts[1]}`;
+          return { model: `${parts[0]}/${parts[1]}`, source: 'referrer' };
         }
       }
     }
   } catch {}
-  return '';
+  return { model: '', source: '' };
 }
 
-const wantedModel = detectWantedModel();
-if (wantedModel) {
-  if (!jumpToModel(wantedModel) && new URLSearchParams(location.search).get('model')) {
-    input.value = wantedModel;
+const wanted = detectWantedModel();
+if (wanted.model) {
+  const matched = jumpToModel(wanted.model, false, wanted.source === 'query');
+  if (!matched && (wanted.source === 'hash' || wanted.source === 'query')) {
+    input.value = wanted.model;
     apply();
     document.getElementById('find').scrollIntoView();
   }
 }
+
+window.addEventListener('hashchange', () => {
+  const hashModel = parseHashModel(location.hash);
+  if (!hashModel) {
+    syncedModel = (new URLSearchParams(location.search).get('model') || '').trim();
+    return;
+  }
+  if (hashModel.toLowerCase() !== syncedModel.toLowerCase()) {
+    if (!jumpToModel(hashModel, true)) syncedModel = '';
+  }
+});
 
 // Live prices AND availability from the public Jobs hardware endpoint.
 const FALLBACK_FLAVORS = {

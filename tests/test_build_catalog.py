@@ -194,6 +194,9 @@ def test_discoverability_and_verified_filter():
     assert f'<link rel="canonical" href="{bc.STATIC_SPACE_URL}/">' in page
     assert '<link rel="describedby" type="text/markdown" href="llms.txt">' in page
     assert 'id="q-kbd"' in page
+    assert "postMessage({ hash }, 'https://huggingface.co')" in page
+    assert "addEventListener('hashchange'" in page
+    assert "!e.shiftKey" in page
     assert "issues/new?title=Recipe+request" in page
     assert 'href="sitemap.xml"' in page
 
