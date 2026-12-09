@@ -643,8 +643,6 @@ def infer_modality(task, script, arguments):
     if script == "vllm/vlm-classify.py":
         return "image"
     arg_names = {a["name"] for a in arguments}
-    if "--modality" in arg_names:
-        return "any"
     if "--image-column" in arg_names:
         return "image"
     return TASK_DEFAULT_MODALITY.get(task, "any")

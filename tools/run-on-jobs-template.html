@@ -520,7 +520,9 @@ function rewriteCommand(wrap) {
       }
       if (activeDs) {
         const useImgCol = activeDs.modality === 'image' && io.image_column_flag;
-        const colFlag = useImgCol ? io.image_column_flag : io.column_flag;
+        const isTextOnlyFlag = io.column_flag === '--text-column' || io.column_flag === '--prompt-column';
+        const colFlag = useImgCol ? io.image_column_flag
+          : (!isTextOnlyFlag || !activeDs.modality || activeDs.modality === 'text') ? io.column_flag : null;
         const colDefault = useImgCol ? io.image_column_default : io.column_default;
         if (activeDs.column && colFlag) {
           const flagRe = new RegExp(`(${colFlag})\\s+\\S+`);
@@ -530,11 +532,11 @@ function rewriteCommand(wrap) {
             cmd += ` ${colFlag} ${activeDs.column}`;
           }
         }
-        if (activeDs.split && activeDs.split !== 'train' && io.split_flag) {
+        if (activeDs.split && io.split_flag) {
           const splitRe = new RegExp(`(${io.split_flag})\\s+\\S+`);
           if (splitRe.test(cmd)) {
             cmd = safeReplace(cmd, splitRe, `${io.split_flag} ${activeDs.split}`);
-          } else {
+          } else if (activeDs.split !== 'train') {
             cmd += ` ${io.split_flag} ${activeDs.split}`;
           }
         }
@@ -642,6 +644,7 @@ function unwrapDatasetInfo(rawInfo) {
 
 function scheduleInspect() {
   clearTimeout(inspectTimer);
+  const seq = ++inspectSeq;
   const raw = cfgInput.value.trim();
   const isLocal = raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('/');
   const isBucket = raw.startsWith('hf://buckets/');
@@ -681,7 +684,6 @@ function scheduleInspect() {
     apply();
     rewriteAll();
   }
-  const seq = ++inspectSeq;
   dsInfoEl.textContent = `Inspecting ${raw}…`;
   dsStatus.hidden = false;
   inspectTimer = setTimeout(async () => {
@@ -690,6 +692,7 @@ function scheduleInspect() {
       if (seq !== inspectSeq) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (seq !== inspectSeq) return;
       const { info, config } = unwrapDatasetInfo(data.dataset_info);
       const { modality, column } = classifyFeatures(info.features);
       const splits = info.splits || {};
@@ -727,6 +730,8 @@ cfgPrivate.addEventListener('change', rewriteAll);
 cfgDry.addEventListener('change', rewriteAll);
 cfgHideIncompat.addEventListener('change', apply);
 document.getElementById('ds-clear').addEventListener('click', () => {
+  clearTimeout(inspectTimer);
+  ++inspectSeq;
   cfgInput.value = '';
   cfgHideIncompat.checked = false;
   detectedDs = null;

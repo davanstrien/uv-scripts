@@ -118,6 +118,7 @@ def test_io_and_flavor_fallbacks():
     # generate-responses.py records column_default so text datasets still pass --prompt-column.
     assert by_script["vllm/generate-responses.py"][0]["io"]["column_flag"] == "--prompt-column"
     assert by_script["vllm/generate-responses.py"][0]["io"]["column_default"] is None
+    assert by_script["embeddings/generate-embeddings.py"][0]["io"]["input_modality"] == "text"
 
 
 def test_verifications_are_model_aware_and_preserve_commit():
