@@ -6,7 +6,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Run on Jobs</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
-<meta name="description" content="Run Hugging Face models over your own data on HF Jobs, with one command.">
+<meta name="description" content="Batch-run open Hugging Face models over your own data on HF Jobs with one hf jobs uv run command.">
+<link rel="canonical" href="https://uv-scripts-run-on-jobs.static.hf.space/">
+<link rel="describedby" type="text/markdown" href="llms.txt">
+<link rel="alternate" type="text/markdown" href="llms.txt" title="Run on Jobs (llms.txt)">
+<link rel="alternate" type="application/json" href="recipes.json" title="Run on Jobs Recipe Catalog (JSON)">
+<meta property="og:title" content="Run on Jobs — Use Hub models on your own data">
+<meta property="og:description" content="Batch-run open Hugging Face models over your own data on HF Jobs with one hf jobs uv run command.">
+<meta property="og:url" content="https://uv-scripts-run-on-jobs.static.hf.space/">
+<meta property="og:type" content="website">
+{{JSONLD}}
 <script>
 try {
   const th = new URLSearchParams(location.search).get('__theme');
@@ -62,14 +71,22 @@ code{font-size:.86em;overflow-wrap:anywhere}
 
 /* Controls above the fold */
 .controls{margin-top:12px}
-#q{width:100%;font-size:14.5px;padding:9px 12px;border:1px solid var(--rule);border-radius:8px;
+.search-wrap{position:relative}
+#q{width:100%;font-size:14.5px;padding:9px 64px 9px 12px;border:1px solid var(--rule);border-radius:8px;
   background:var(--panel);color:var(--fg)}
-nav{display:flex;flex-wrap:wrap;gap:4px 6px;margin:10px 0 8px;font-size:13.5px}
+.kbd{position:absolute;right:10px;top:50%;transform:translateY(-50%);pointer-events:none;
+  font:500 11.5px var(--mono);color:var(--muted);background:var(--bg);border:1px solid var(--rule);
+  border-radius:4px;padding:1px 6px;line-height:1.4}
+.search-wrap:focus-within .kbd,.kbd[hidden]{display:none}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:10px 0 8px;font-size:13.5px}
 nav button{all:unset;cursor:pointer;color:var(--muted);padding:3px 9px;border-radius:6px}
 nav button:hover{color:var(--fg);background:var(--code)}
 nav button:focus-visible{outline:2px solid var(--link)}
 nav button[aria-pressed="true"]{background:var(--fg);color:var(--bg);font-weight:500}
 nav button[aria-pressed="true"] .count{color:inherit;opacity:.75}
+nav button.filter-chip{border:1px solid var(--rule);background:var(--panel);margin-left:auto}
+nav button.filter-chip:hover{border-color:var(--muted);background:var(--panel);color:var(--fg)}
+nav button.filter-chip[aria-pressed="true"]{background:var(--ok-bg);color:var(--ok);border-color:var(--ok);font-weight:500}
 .count{color:var(--muted);font-size:12px}
 
 /* Compact 1-line configure bar */
@@ -197,7 +214,10 @@ ul.plain{list-style:none;margin:4px 0 0;padding:0;font-size:14px}
 </header>
 
 <section class="controls" id="find" aria-label="Search and configure recipes">
-  <input id="q" type="search" aria-label="Search models, tasks, languages, and scripts" placeholder="Search a model, task, language, or script (e.g. ocr, whisper, cpu, json, bucket)" autocomplete="off">
+  <div class="search-wrap">
+    <input id="q" type="search" aria-label="Search models, tasks, languages, and scripts" placeholder="Search a model, task, language, or script (e.g. ocr, whisper, cpu, json, bucket)" autocomplete="off">
+    <kbd id="q-kbd" class="kbd" aria-hidden="true">⌘K</kbd>
+  </div>
   <nav aria-label="Filter by task">{{FILTERS}}</nav>
   <div class="cfg" aria-label="Personalise commands">
     <input id="cfg-user" type="text" aria-label="Your Hugging Face username" placeholder="HF username" autocomplete="username" spellcheck="false">
@@ -386,17 +406,20 @@ hf jobs uv run --timeout 45m \
   <p class="small muted">Download a script, edit it and run your copy: <code>hf jobs uv run ./my-script.py</code>. Flags before the script, such as <code>--flavor</code> or <code>--scheduling-timeout 5m</code>, change the job hardware and scheduling.</p>
   <h2>Learn more</h2>
   <ul class="plain">
+    <li><a href="https://github.com/davanstrien/uv-scripts/issues/new?title=Recipe+request%3A+">Request a recipe</a> or report a broken command on GitHub</li>
     <li><a href="https://huggingface.co/uv-scripts">Follow uv-scripts</a> to see new recipes and <code>cr.hf.co/uv-scripts/*</code> container images</li>
     <li><a href="https://huggingface.co/docs/hub/jobs">Jobs documentation</a> for hardware, pricing, volumes, and scheduling</li>
   </ul>
   <h2>For coding agents</h2>
-  <p class="small muted">Read <a href="AGENTS.md">AGENTS.md</a>, <a href="llms.txt">llms.txt</a>, and <a href="recipes.json">recipes.json</a> (includes parsed CLI arguments, <code>[tool.hf-jobs]</code> headers, I/O metadata, and verification receipts).</p>
+  <p class="small muted">Read <a href="AGENTS.md">AGENTS.md</a>, <a href="llms.txt">llms.txt</a>, <a href="recipes.json">recipes.json</a> (includes parsed CLI arguments, <code>[tool.hf-jobs]</code> headers, I/O metadata, and verification receipts), and <a href="sitemap.xml">sitemap.xml</a>.</p>
 </div>
 </main>
 <script>
 const SPACE_RAW = 'https://huggingface.co/spaces/uv-scripts/run-on-jobs/raw/main';
 const input = document.getElementById('q');
-const filters = [...document.querySelectorAll('nav button')];
+const qKbd = document.getElementById('q-kbd');
+const filters = [...document.querySelectorAll('nav button[data-task]')];
+const filterVerified = document.getElementById('filter-verified');
 const items = [...document.querySelectorAll('ul.models>li')];
 const cfgUser = document.getElementById('cfg-user');
 const cfgInput = document.getElementById('cfg-input');
@@ -409,6 +432,7 @@ const dsStatus = document.getElementById('ds-status');
 const dsInfoEl = document.getElementById('ds-info');
 
 let task = 'All';
+let verifiedOnly = false;
 let sampleCap = 'default';
 let detectedDs = null; // {id, modality, column, split, rows}
 const flavorSwaps = new WeakMap(); // cmdWrap -> replacement flavor or null
@@ -450,18 +474,20 @@ function modalityCompatible(item) {
   return mods.includes('any') || mods.includes(detectedDs.modality);
 }
 
-// While browsing (no search, no task filter, no incompat hide) each task shows its first 5 rows.
+// While browsing (no search, no task/verified/incompat filter) each task shows its first 5 rows.
 function apply() {
   const q = input.value.trim().toLowerCase();
+  if (qKbd) qKbd.hidden = Boolean(input.value);
   const hasModality = Boolean(detectedDs && detectedDs.modality);
   if (hideIncompatWrap) hideIncompatWrap.hidden = !hasModality;
   const hideIncompat = Boolean(hasModality && cfgHideIncompat.checked);
-  const browsing = q === '' && task === 'All' && !hideIncompat;
+  const browsing = q === '' && task === 'All' && !verifiedOnly && !hideIncompat;
   let visible = 0;
   for (const item of items) {
     const compat = modalityCompatible(item);
     item.classList.toggle('dimmed', Boolean(hasModality && !compat));
     const match = (task === 'All' || item.dataset.task === task)
+      && (!verifiedOnly || item.dataset.verified === '1')
       && item.dataset.text.includes(q)
       && (!hideIncompat || compat);
     const expanded = item.closest('section').dataset.expanded === '1';
@@ -762,10 +788,49 @@ for (const btn of document.querySelectorAll('.try-links button')) {
 }
 
 input.addEventListener('input', apply);
+if (qKbd && !/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')) {
+  qKbd.textContent = 'Ctrl K';
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    input.focus();
+    input.select();
+    return;
+  }
+  const tag = (e.target && e.target.tagName) || '';
+  const editing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+  if (e.key === '/' && !editing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    input.focus();
+    return;
+  }
+  if (e.key === 'Escape' && document.activeElement === input) {
+    if (input.value) {
+      input.value = '';
+      apply();
+    } else {
+      input.blur();
+    }
+  }
+});
+if (filterVerified) {
+  filterVerified.addEventListener('click', () => {
+    verifiedOnly = !verifiedOnly;
+    filterVerified.setAttribute('aria-pressed', String(verifiedOnly));
+    apply();
+  });
+}
 for (const more of document.querySelectorAll('.show-more')) {
   more.addEventListener('click', () => { more.closest('section').dataset.expanded = '1'; apply(); });
 }
-document.getElementById('clear').addEventListener('click', () => { input.value = ''; filters[0].click(); });
+document.getElementById('clear').addEventListener('click', () => {
+  input.value = '';
+  verifiedOnly = false;
+  if (filterVerified) filterVerified.setAttribute('aria-pressed', 'false');
+  if (cfgHideIncompat.checked) cfgHideIncompat.checked = false;
+  filters[0].click();
+});
 for (const button of filters) {
   button.addEventListener('click', () => {
     task = button.dataset.task;
@@ -781,6 +846,10 @@ function jumpToModel(modelId, smooth = false) {
   if (!matches.length) return false;
   const q = input.value.trim().toLowerCase();
   if (q && !matches.some(item => item.dataset.text.includes(q))) input.value = '';
+  if (verifiedOnly && !matches.some(item => item.dataset.verified === '1')) {
+    verifiedOnly = false;
+    if (filterVerified) filterVerified.setAttribute('aria-pressed', 'false');
+  }
   if (detectedDs && cfgHideIncompat.checked && !matches.some(modalityCompatible)) cfgHideIncompat.checked = false;
   for (const item of matches) item.closest('section').dataset.expanded = '1';
   if (task !== 'All' && !matches.some(item => item.dataset.task === task)) {
