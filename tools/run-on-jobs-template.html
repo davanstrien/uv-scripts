@@ -7,105 +7,235 @@
 <title>Run on Jobs</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 <meta name="description" content="Run Hugging Face models over your own data on HF Jobs, with one command.">
+<script>
+try {
+  const th = new URLSearchParams(location.search).get('__theme');
+  if (th === 'dark' || th === 'light') document.documentElement.dataset.theme = th;
+} catch {}
+</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono&display=swap">
 <style>
-:root{--bg:#ffffff;--code:#f3f4f6;--fg:#1b1b1b;--muted:#666;--rule:#ddd;--link:#1f4e8c;--warn:#9a4a00;--panel:transparent;
-  --text:"Instrument Sans",system-ui,-apple-system,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151515;--code:#242424;--fg:#e6e6e6;--muted:#a0a0a0;--rule:#383838;--link:#8db4e8;--warn:#e0a060;color-scheme:dark}}
-:root[data-theme="dark"]{--bg:#151515;--code:#242424;--fg:#e6e6e6;--muted:#a0a0a0;--rule:#383838;--link:#8db4e8;--warn:#e0a060;color-scheme:dark}
+:root{
+  --bg:#f9fafb;--code:#eef0f3;--fg:#1b1b1b;--muted:#5c6470;--rule:#e5e7eb;
+  --link:#1f4e8c;--warn:#9a4a00;--ok:#166534;--ok-bg:#ecfdf5;--fast:#1e40af;--fast-bg:#eff6ff;
+  --warn-bg:#fffbeb;--panel:#ffffff;
+  --text:"Instrument Sans",system-ui,-apple-system,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b0f19;--code:#1f2937;--fg:#e6e6e6;--muted:#9ca3af;--rule:#2b3544;
+    --link:#8db4e8;--warn:#f59e0b;--ok:#4ade80;--ok-bg:#052e16;--fast:#93c5fd;--fast-bg:#172554;
+    --warn-bg:#451a03;--panel:#111827;color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0b0f19;--code:#1f2937;--fg:#e6e6e6;--muted:#9ca3af;--rule:#2b3544;
+  --link:#8db4e8;--warn:#f59e0b;--ok:#4ade80;--ok-bg:#052e16;--fast:#93c5fd;--fast-bg:#172554;
+  --warn-bg:#451a03;--panel:#111827;color-scheme:dark;
+}
 *{box-sizing:border-box}
-body{background:var(--bg);color:var(--fg);font:16px/1.5 var(--text);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:32px 64px}
-main{max-width:860px;margin-inline:auto}
+body{background:var(--bg);color:var(--fg);font:15.5px/1.5 var(--text);margin:0;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:24px 64px}
+main{max-width:880px;width:100%;margin-inline:auto}
 a{color:var(--link)}
-h1{font-size:clamp(26px,5vw,34px);font-weight:600;line-height:1.15;margin:0 0 8px;text-wrap:balance}
-.brand{display:flex;align-items:center;gap:14px;margin:0 0 8px}.brand h1{margin:0}.brand img{width:56px;height:56px;flex:none}
-h2{font-size:16px;font-weight:600;margin:32px 0 4px}
-p{margin:0 0 10px}
+p{margin:0 0 8px}
 .muted{color:var(--muted)}
-.small{font-size:14.5px}
+.small{font-size:13.5px}
 code,pre,input,summary{font-family:var(--mono)}
-code{font-size:.86em;white-space:nowrap}
-pre{font-size:12.5px;line-height:1.55;margin:0;padding:10px 12px;background:var(--code);border-radius:4px;white-space:pre;overflow-x:auto;min-width:0}
-.cmd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:start;margin:6px 0 8px;min-width:0}
-.copy{font:500 12px var(--text);padding:3px 8px;background:var(--bg);color:var(--fg);border:1px solid var(--rule);border-radius:4px;cursor:pointer}
+code{font-size:.86em;overflow-wrap:anywhere}
 :focus-visible{outline:2px solid var(--link);outline-offset:2px}
-.switch{display:flex;flex-wrap:wrap;gap:4px 14px;margin:18px 0 8px}
-.switch button{all:unset;cursor:pointer;color:var(--link)}
-.switch button:focus-visible{outline:2px solid var(--link)}
-.switch button[aria-pressed="true"]{color:var(--fg);font-weight:600}
-.proof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin:12px 0 10px}
-.proof figure{margin:0;min-width:0}
-.proof figcaption{font-size:13px;color:var(--muted);margin-bottom:4px}
-.proof img{display:block;width:100%;height:380px;object-fit:cover;object-position:top;border:1px solid var(--rule)}
-.proof pre{height:380px;overflow-y:auto;white-space:pre-wrap}
-.needs{margin-top:14px}
-input{width:100%;font-size:15px;padding:9px 11px;border:1px solid var(--rule);border-radius:6px;background:var(--panel);color:var(--fg);margin-top:6px}
-ul.models{list-style:none;margin:0;padding:0}
-ul.models>li{border-top:1px solid var(--rule)}
-summary{font-size:13.5px;padding:7px 0;cursor:pointer;overflow-wrap:anywhere;list-style:none;display:flex;flex-wrap:wrap;gap:0 12px}
-.name{flex:1 1 240px;min-width:0}
-.state,.date{font:13px var(--text);white-space:nowrap}
-.desc{flex:1 1 100%;margin-left:24px;font:13px var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-details[open]>summary .desc{display:none}
-.show-more{margin:8px 0 0;font:14px var(--text);color:var(--link);background:none;border:0;padding:0;cursor:pointer}
-.count{color:var(--muted);font-size:12.5px}
-@media (max-width:640px){.desc{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.name+.date,.name+.state{margin-left:24px}}
-summary::-webkit-details-marker{display:none}
-summary::before{content:"\203A";display:inline-block;width:12px;color:var(--muted);font-family:var(--text);transition:transform .1s}
-details[open]>summary::before{transform:rotate(90deg)}
-.recipe{margin:2px 0 14px 16px;min-width:0}
-.recipe p{margin:0;font-size:14.5px}
-.warn{color:var(--warn)}
-.more{margin-left:16px}
-.more>summary{font:14px var(--text);color:var(--link);padding:0 0 10px}
-.more .recipe{margin-left:0}
-ul.plain{list-style:none;margin:4px 0 0;padding:0;font-size:14.5px}
-.foot{margin-top:32px;padding-top:14px;border-top:1px solid var(--rule)}
-@media (max-width:640px){.proof{grid-template-columns:minmax(0,1fr)}.proof img,.proof pre{height:260px}}
 
+/* Header */
+.top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;margin-bottom:10px}
+.brand{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 280px}
+.brand>div{min-width:0}
+.brand img{width:44px;height:44px;flex:none}
+.brand h1{font-size:clamp(22px,4vw,29px);font-weight:600;line-height:1.15;margin:0;text-wrap:balance}
+.brand-sub{font-size:14.5px;color:var(--muted);margin:3px 0 0}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px}
+.btn{font:500 12.5px var(--text);padding:5px 10px;background:var(--panel);color:var(--fg);
+  border:1px solid var(--rule);border-radius:6px;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--muted)}
 
-nav{display:flex;flex-wrap:wrap;gap:5px 12px;margin-top:10px;font-size:14.5px}
-nav button{all:unset;cursor:pointer;color:var(--link)}
+/* Controls above the fold */
+.controls{margin-top:12px}
+#q{width:100%;font-size:14.5px;padding:9px 12px;border:1px solid var(--rule);border-radius:8px;
+  background:var(--panel);color:var(--fg)}
+nav{display:flex;flex-wrap:wrap;gap:4px 6px;margin:10px 0 8px;font-size:13.5px}
+nav button{all:unset;cursor:pointer;color:var(--muted);padding:3px 9px;border-radius:6px}
+nav button:hover{color:var(--fg);background:var(--code)}
 nav button:focus-visible{outline:2px solid var(--link)}
-nav button[aria-pressed="true"]{color:var(--fg);font-weight:600}
-/* B Hub */
-body{--bg:#f9fafb;--code:#eef0f3;--rule:#e5e7eb;--panel:#ffffff}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{--bg:#0b0f19;--code:#1f2937;--rule:#2b3544;--panel:#111827}}
-:root[data-theme="dark"] body{--bg:#0b0f19;--code:#1f2937;--rule:#2b3544;--panel:#111827}
-body .steps{background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:14px 16px;margin-top:16px}
-body .switch{margin-top:0}
-body .switch button,body nav button{border:1px solid var(--rule);background:var(--panel);border-radius:6px;padding:2px 9px;color:var(--fg);font-size:14px}
-body .switch button[aria-pressed="true"],body nav button[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg);font-weight:400}
-body h2{font-size:14px;margin:24px 0 6px}
-body ul.models{background:var(--panel);border:1px solid var(--rule);border-radius:8px}
-body ul.models>li:first-child{border-top:0}
-body summary{padding:9px 12px}
-body .more>summary{padding:0 12px 10px}
-body .recipe{margin:2px 12px 14px 28px}
-body .more{margin-left:16px}
+nav button[aria-pressed="true"]{background:var(--fg);color:var(--bg);font-weight:500}
+nav button[aria-pressed="true"] .count{color:inherit;opacity:.75}
+.count{color:var(--muted);font-size:12px}
 
+/* Compact 1-line configure bar */
+.cfg{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;
+  background:var(--panel);border:1px solid var(--rule);border-radius:8px;margin-bottom:6px}
+.cfg input[type="text"]{font-size:13px;padding:5px 8px;border:1px solid var(--rule);border-radius:5px;
+  background:var(--bg);color:var(--fg);min-width:0}
+#cfg-user{flex:0 1 155px}
+#cfg-input{flex:1 1 210px}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:5px;overflow:hidden}
+.seg button{all:unset;cursor:pointer;font:500 12px var(--text);padding:4px 8px;color:var(--muted);background:var(--bg)}
+.seg button+button{border-left:1px solid var(--rule)}
+.seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
+.chk{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none;white-space:nowrap}
+.chk input{margin:0;accent-color:var(--link)}
 
-@media (prefers-reduced-motion:reduce){summary::before{transition:none}}
-.entry{font-size:15px;margin-top:12px}
-.agent-note{border-left:3px solid var(--link);padding:2px 0 2px 12px;margin:14px 0}
-.agent-note p{margin:0 0 4px}
-.agent-note pre{white-space:pre-wrap;overflow-wrap:anywhere}
-.model-link{margin:2px 12px 8px 28px}
-ul.models>li{scroll-margin-top:12px}
+.cfg-hints{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;margin:0 0 10px}
+.try-links{font-size:12.5px;color:var(--muted)}
+.try-links button,.qpick{all:unset;cursor:pointer;color:var(--link);font:inherit}
+.try-links button:hover,.qpick:hover{text-decoration:underline}
+.try-links button:focus-visible,.qpick:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+#ds-status{font-size:12.5px;padding:6px 10px;background:var(--panel);border:1px solid var(--rule);
+  border-radius:6px;margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+#ds-status[hidden]{display:none}
+#ds-status .ds-clear{all:unset;cursor:pointer;color:var(--link);font-size:12.5px}
+#ds-status .ds-clear:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+
+/* Collapsible worked examples */
+.examples{background:var(--panel);border:1px solid var(--rule);border-radius:8px;margin:0 0 16px}
+.examples>summary{font:500 13.5px var(--text);padding:8px 12px;cursor:pointer;list-style:none;
+  display:flex;align-items:baseline;gap:6px;color:var(--fg)}
+.examples>summary::-webkit-details-marker{display:none}
+.examples>summary::before{content:"\203A";display:inline-block;width:12px;flex:none;color:var(--muted);transition:transform .1s}
+.examples[open]>summary::before{transform:rotate(90deg)}
+.examples-body{padding:4px 14px 14px;border-top:1px solid var(--rule)}
+.switch{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 10px}
+.switch button{all:unset;cursor:pointer;border:1px solid var(--rule);background:var(--bg);
+  border-radius:6px;padding:2px 9px;color:var(--fg);font-size:13.5px}
+.switch button[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.switch button:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+.proof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin:10px 0}
+.proof figure{margin:0;min-width:0}
+.proof figcaption{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+.proof img{display:block;width:100%;height:340px;object-fit:cover;object-position:top;border:1px solid var(--rule);border-radius:4px}
+.proof pre{height:340px;overflow-y:auto;white-space:pre-wrap}
+
+/* Task sections and model rows */
+h2{font-size:14px;font-weight:600;margin:20px 0 4px;letter-spacing:.01em}
+.qpicks{margin:0 0 6px;font-size:12.5px}
+ul.models{list-style:none;margin:0;padding:0;background:var(--panel);border:1px solid var(--rule);border-radius:8px}
+ul.models>li{border-top:1px solid var(--rule);scroll-margin-top:12px}
+ul.models>li:first-child{border-top:0}
+ul.models>li.dimmed{opacity:.55}
+ul.models summary{font-size:13.5px;padding:9px 12px;cursor:pointer;overflow-wrap:anywhere;list-style:none;
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px}
+ul.models summary::-webkit-details-marker{display:none}
+ul.models summary::before{content:"\203A";display:inline-block;width:12px;color:var(--muted);font-family:var(--text);transition:transform .1s}
+ul.models details[open]>summary::before{transform:rotate(90deg)}
+.name{flex:1 1 260px;min-width:0}
+.name .org{color:var(--muted);font-weight:400}
+.name strong{font-weight:600}
+.row-meta{display:inline-flex;align-items:baseline;gap:10px;font:12.5px var(--text);font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto}
+.desc{flex:1 1 100%;margin:2px 0 0 24px;font:13px var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+details[open]>summary .desc{display:none}
+.model-link{margin:0 12px 8px 24px}
+
+/* Full-width command cards with slim top toolbar */
+.recipe{margin:0 12px 14px 24px;min-width:0}
+.recipe-desc{margin:0 0 6px;font-size:14px}
+.recipe-note{margin:0 0 6px}
+.recipe-foot{margin:6px 0 0}
+.cmd-wrap{border:1px solid var(--rule);border-radius:6px;overflow:hidden;background:var(--code)}
+.cmd-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;
+  padding:5px 10px;background:var(--panel);border-bottom:1px solid var(--rule);font-size:12.5px}
+.cmd-meta{color:var(--muted);display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
+.cmd-meta code{color:var(--fg)}
+.cmd-actions{display:inline-flex;align-items:center;gap:6px;flex:none}
+.cmd-bar button,.copy,.copy-agent{font:500 11.5px var(--text);padding:2px 8px;
+  background:var(--bg);color:var(--fg);border:1px solid var(--rule);border-radius:4px;cursor:pointer;white-space:nowrap}
+.cmd-bar button:hover,.copy:hover{border-color:var(--muted)}
+.cmd-bar .swap-btn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+.tag-verified{color:var(--ok);background:var(--ok-bg);padding:1px 6px;border-radius:4px;font-size:11.5px;text-decoration:none;white-space:nowrap}
+.tag-fast{color:var(--fast);background:var(--fast-bg);padding:1px 6px;border-radius:4px;font-size:11.5px;font-family:var(--mono);white-space:nowrap}
+.tag-low{color:var(--warn);background:var(--warn-bg);padding:1px 6px;border-radius:4px;font-size:11.5px;white-space:nowrap;margin-left:4px}
+pre{font-size:12.5px;line-height:1.55;margin:0;padding:10px 12px;background:var(--code);white-space:pre;overflow-x:auto;min-width:0}
+.flags-msg{margin:0;padding:10px 12px;background:var(--panel)}
+
+.cmd{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:start;margin:6px 0 8px;min-width:0}
+.cmd pre{border-radius:4px}
+.more{margin:0 12px 10px 24px}
+.more>summary{font:13.5px var(--text);color:var(--link);padding:2px 0 8px}
+.more .recipe{margin-left:0;margin-right:0}
+.show-more{margin:8px 0 0;font:13.5px var(--text);color:var(--link);background:none;border:0;padding:0;cursor:pointer}
+.warn{color:var(--warn)}
+ul.plain{list-style:none;margin:4px 0 0;padding:0;font-size:14px}
+.foot{margin-top:32px;padding-top:14px;border-top:1px solid var(--rule)}
+
+@media (max-width:640px){
+  .brand h1{font-size:21px}
+  #cfg-user,#cfg-input{flex:1 1 100%;width:100%}
+  .name{flex:1 1 180px}
+  .desc{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .row-meta{margin-left:24px;width:100%}
+  .proof{grid-template-columns:minmax(0,1fr)}
+  .proof img,.proof pre{height:240px}
+  .recipe,.model-link,.more{margin-left:12px}
+}
+@media (prefers-reduced-motion:reduce){summary::before,.examples>summary::before{transition:none}}
 </style>
 </head>
 <body>
 <main>
-<div class="brand"><img src="assets/logo.svg" alt="uv-scripts logo"><h1>Use Hub models on your own data</h1></div>
-<p>Run a model over your whole dataset, or fine-tune it on your own examples. Each command starts a job on Hugging Face Jobs and saves the results to the Hub. There is nothing to clone.</p>
-<p class="small muted">Each recipe is a <a href="https://huggingface.co/docs/hub/jobs-configuration#uv-jobs">uv script</a>: one Python file that lists its own dependencies, so it runs straight from its URL.</p>
-<p class="entry"><a href="#find" target="_self">Find your model</a> · New to Jobs? Try an example below, or read the <a href="https://huggingface.co/docs/hub/jobs-quickstart">quickstart</a> · <a href="https://huggingface.co/uv-scripts">Follow uv-scripts</a> for new recipes</p>
-<div class="agent-note"><p class="small"><strong>Using a coding agent?</strong> Paste this into it. <a href="AGENTS.md">AGENTS.md</a> tells it how to pick a recipe from <a href="recipes.json">recipes.json</a>, preview the cost and check the output.</p><div class="cmd"><pre>Read https://huggingface.co/spaces/uv-scripts/run-on-jobs/raw/main/AGENTS.md, then help me run a model on my data with Hugging Face Jobs.</pre><button class="copy">Copy</button></div></div>
-<section class="steps">
-<div class="switch"><button data-show="OCR">OCR</button><button data-show="Transcription">Transcription</button><button data-show="Embeddings">Embeddings</button><button data-show="Fine-tuning">Fine-tuning</button></div>
-<div data-step="OCR"><p>Read seven scanned NASA pages with GLM-OCR and save the text to a new public dataset on your account. Add <code>--private</code> to keep it private.</p><div class="cmd"><pre>hf jobs uv run \
+<header class="top">
+  <div class="brand">
+    <img src="assets/logo.svg" alt="uv-scripts logo">
+    <div>
+      <h1>Use Hub models on your own data</h1>
+      <p class="brand-sub">One <code>hf jobs uv run</code> command per model — nothing to clone, outputs saved to your Hub account.</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="copy-agent-top" class="btn" type="button">Copy agent prompt</button>
+  </div>
+</header>
+
+<section class="controls" id="find" aria-label="Search and configure recipes">
+  <input id="q" type="search" aria-label="Search models, tasks, languages, and scripts" placeholder="Search a model, task, language, or script (e.g. ocr, whisper, cpu, json, bucket)" autocomplete="off">
+  <nav aria-label="Filter by task">{{FILTERS}}</nav>
+  <div class="cfg" aria-label="Personalise commands">
+    <input id="cfg-user" type="text" aria-label="Your Hugging Face username" placeholder="HF username" autocomplete="username" spellcheck="false">
+    <input id="cfg-input" type="text" aria-label="Your dataset, bucket, or local folder" placeholder="Your dataset (org/name), hf://buckets/…, or ./dir" autocomplete="off" spellcheck="false">
+    <div class="seg" role="group" aria-label="Sample limit">
+      <button type="button" data-samples="default" aria-pressed="true" title="Keep each recipe's curated sample size">Default</button>
+      <button type="button" data-samples="10" aria-pressed="false">10</button>
+      <button type="button" data-samples="100" aria-pressed="false">100</button>
+      <button type="button" data-samples="full" aria-pressed="false">Full</button>
+    </div>
+    <label class="chk" title="Add --private where the script supports it"><input id="cfg-private" type="checkbox"> Private</label>
+    <label class="chk" title="Preview GPU and resolved settings without launching a Job"><input id="cfg-dry" type="checkbox"> Dry run</label>
+  </div>
+  <div class="cfg-hints">
+    <span class="try-links">Try:
+      <button type="button" data-try="uv-scripts/ocr-demo">ocr-demo</button> ·
+      <button type="button" data-try="stanfordnlp/imdb">imdb</button> ·
+      <button type="button" data-try="biglam/blbooksgenre">blbooksgenre</button> ·
+      <button type="button" data-try="./my-files">./my-files</button>
+    </span>
+    <span class="small muted">Needs <a href="https://huggingface.co/docs/hub/jobs-quickstart"><code>hf</code> CLI</a> (1.32+; 2.6+ recommended) &amp; pay-as-you-go credit</span>
+  </div>
+  <div id="ds-status" hidden>
+    <span id="ds-info"></span>
+    <span style="display:inline-flex;align-items:center;gap:10px">
+      <label class="chk"><input id="cfg-hide-incompat" type="checkbox"> Hide incompatible tasks</label>
+      <button type="button" class="ds-clear" id="ds-clear">Clear</button>
+    </span>
+  </div>
+</section>
+
+<details class="examples">
+  <summary><span>New to HF Jobs? See 4 worked examples <span class="muted">(OCR, Transcription, Embeddings, Fine-tuning)</span></span></summary>
+  <div class="examples-body">
+    <div class="switch"><button type="button" data-show="OCR">OCR</button><button type="button" data-show="Transcription">Transcription</button><button type="button" data-show="Embeddings">Embeddings</button><button type="button" data-show="Fine-tuning">Fine-tuning</button></div>
+    <div data-step="OCR"><p>Read seven scanned NASA pages with GLM-OCR and save the text to a new public dataset on your account. Add <code>--private</code> to keep it private.</p><div class="cmd"><pre>hf jobs uv run \
     https://huggingface.co/datasets/uv-scripts/ocr/raw/main/glm-ocr.py \
-    uv-scripts/ocr-demo your-username/ocr-demo-results</pre><button class="copy">Copy</button></div><div class="proof"><figure><figcaption>The scan</figcaption><img alt="Scanned page listing Space Shuttle foods" src="assets/nasa-food-list.jpg"></figure><figure><figcaption>What the Job wrote</figcaption><pre>Space Shuttle Food and Beverage List
+    uv-scripts/ocr-demo your-username/ocr-demo-results</pre><button class="copy" type="button">Copy</button></div><div class="proof"><figure><figcaption>The scan</figcaption><img alt="Scanned page listing Space Shuttle foods" src="assets/nasa-food-list.jpg"></figure><figure><figcaption>What the Job wrote</figcaption><pre>Space Shuttle Food and Beverage List
 
 Foods*
 
@@ -230,51 +360,110 @@ The Space Shuttle menu currently features more than 70 food items and 20 beverag
 Food System Constraints
 
 The primary objective in designing a food system for the Space Shuttle is to provide food that is safe and nutritious, light in weight and compact, and is packaged in a convenient form that allows easy manipulation in the weightless environment of an orbiting spacecraft. To achieve this objective requires a careful consideration of three important factors: biological, operational, and engineering. Under each factor are many constraints that affect the final choice of food and how it is</pre></figure></div><p class="small muted">Our run: <a href="https://huggingface.co/datasets/davanstrien/ocr-demo-results">davanstrien/ocr-demo-results</a>. 7 pages, 2.4 minutes of processing on <code>a10g-small</code>, after a few minutes of setup.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/ocr">uv-scripts/ocr</a>.</p></div>
-<div data-step="Transcription"><p>Transcribe four minutes of a NASA podcast, with speaker tags and word timestamps, into your own Bucket.</p><div class="cmd"><pre>hf buckets create your-username/transcripts --private
+    <div data-step="Transcription"><p>Transcribe four minutes of a NASA podcast, with speaker tags and word timestamps, into your own Bucket.</p><div class="cmd"><pre>hf buckets create your-username/transcripts --private
 hf jobs uv run --timeout 45m \
     -v hf://buckets/uv-scripts/transcription-demo/podcast:/input:ro \
     -v hf://buckets/your-username/transcripts/podcast:/output \
     https://huggingface.co/datasets/uv-scripts/transcription/raw/main/nemotron-transcribe.py \
-    /input /output --timestamps</pre><button class="copy">Copy</button></div><div class="cmd"><pre>&lt;spk:0&gt; Jim, thank you so much for coming on the podcast today. ... &lt;spk:3&gt; It is, uh, the mission control room, of course, is now open for business ...</pre></div><p class="small muted">Our run: about 7.5 minutes on <code>rtx-pro-6000</code>, about $0.34. Most of that was model setup.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/transcription">uv-scripts/transcription</a>.</p></div>
-<div data-step="Embeddings"><p>Embed the first 100 IMDb reviews and save them as a private dataset.</p><div class="cmd"><pre>hf jobs uv run --flavor l4x1 -s HF_TOKEN \
+    /input /output --timestamps</pre><button class="copy" type="button">Copy</button></div><div class="cmd"><pre>&lt;spk:0&gt; Jim, thank you so much for coming on the podcast today. ... &lt;spk:3&gt; It is, uh, the mission control room, of course, is now open for business ...</pre></div><p class="small muted">Our run: about 7.5 minutes on <code>rtx-pro-6000</code>, about $0.34. Most of that was model setup.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/transcription">uv-scripts/transcription</a>.</p></div>
+    <div data-step="Embeddings"><p>Embed the first 100 IMDb reviews and save them as a private dataset.</p><div class="cmd"><pre>hf jobs uv run --flavor l4x1 -s HF_TOKEN \
     https://huggingface.co/datasets/uv-scripts/embeddings/raw/main/generate-embeddings.py \
     stanfordnlp/imdb your-username/imdb-embeddings \
-    --column text --max-samples 100 --private</pre><button class="copy">Copy</button></div><p class="small muted">One L4 GPU embeds about 900 rows per second with <code>all-MiniLM-L6-v2</code>.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/embeddings">uv-scripts/embeddings</a>.</p></div>
-<div data-step="Fine-tuning"><p>Train a news topic classifier from 16 examples, with no GPU, and save the model to your account.</p><div class="cmd"><pre>hf jobs uv run --flavor cpu-basic --secrets HF_TOKEN \
+    --column text --max-samples 100 --private</pre><button class="copy" type="button">Copy</button></div><p class="small muted">One L4 GPU embeds about 900 rows per second with <code>all-MiniLM-L6-v2</code>.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/embeddings">uv-scripts/embeddings</a>.</p></div>
+    <div data-step="Fine-tuning"><p>Train a news topic classifier from 16 examples, with no GPU, and save the model to your account.</p><div class="cmd"><pre>hf jobs uv run --flavor cpu-basic --secrets HF_TOKEN \
     https://huggingface.co/datasets/uv-scripts/classification/raw/main/train-setfit.py \
     fancyzhx/ag_news your-username/ag-news-setfit \
     --num-samples 4 --max-train-pool 2000 --max-eval-samples 100 \
-    --max-seq-length 128 --sampling-strategy undersampling --max-minutes 5</pre><button class="copy">Copy</button></div><p class="small muted">Our run: 0.77 accuracy on 100 test articles, against 0.32 for always guessing the most common topic. Training took 20 seconds on <code>cpu-basic</code>.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/classification">uv-scripts/classification</a>.</p></div>
-</section>
-<p class="small muted needs">You need the <a href="https://huggingface.co/docs/hub/jobs-quickstart">hf CLI</a> (1.32 or newer), a login and pay-as-you-go credit. Add <code>--dry-run</code> to see the GPU and settings without starting a job, and run <code>hf jobs uv run --help</code> for all options.</p>
-<h2 id="find">Find your model</h2>
-<p class="small muted">Replace the capitalised placeholders and <code>your-username</code>. <code>--max-samples 10</code> keeps a first run small, so remove it to process everything. Check the script if you're unsure what a value should be. Each task lists the newest models first.</p>
-<input id="q" type="search" aria-label="Search models, tasks and scripts" placeholder="Search a model, task or script" autocomplete="off">
-<nav aria-label="Filter by task">{{FILTERS}}</nav>
-<p id="none" class="muted small" hidden>No recipe matches that search. <button id="clear" class="copy">Show all models</button></p>
+    --max-seq-length 128 --sampling-strategy undersampling --max-minutes 5</pre><button class="copy" type="button">Copy</button></div><p class="small muted">Our run: 0.77 accuracy on 100 test articles, against 0.32 for always guessing the most common topic. Training took 20 seconds on <code>cpu-basic</code>.</p><p class="small muted">More recipes and options in <a href="https://huggingface.co/datasets/uv-scripts/classification">uv-scripts/classification</a>.</p></div>
+  </div>
+</details>
+
+<p id="none" class="muted small" hidden>No recipe matches that search. <button id="clear" class="btn" type="button">Show all models</button></p>
 {{GROUPS}}
+
 <div class="foot">
-<div id="tools"><h2>Data tools with no model</h2><ul class="plain">{{TOOLS}}</ul></div>
-<h2>Change a recipe</h2>
-<p class="small muted">Download a script, edit it and run your copy: <code>hf jobs uv run ./my-script.py</code>. Flags before the script, such as <code>--flavor</code>, change the hardware.</p>
-<h2>Learn more</h2>
-<ul class="plain"><li><a href="https://huggingface.co/uv-scripts">Follow uv-scripts</a> to see new recipes</li><li><a href="https://huggingface.co/docs/hub/jobs">Jobs documentation</a> for hardware, pricing and scheduling</li></ul>
-<h2>For agents</h2>
-<p class="small muted">Read <a href="AGENTS.md">AGENTS.md</a> and <a href="recipes.json">recipes.json</a>.</p>
+  <h2>Change a recipe</h2>
+  <p class="small muted">Download a script, edit it and run your copy: <code>hf jobs uv run ./my-script.py</code>. Flags before the script, such as <code>--flavor</code> or <code>--scheduling-timeout 5m</code>, change the job hardware and scheduling.</p>
+  <h2>Learn more</h2>
+  <ul class="plain">
+    <li><a href="https://huggingface.co/uv-scripts">Follow uv-scripts</a> to see new recipes and <code>cr.hf.co/uv-scripts/*</code> container images</li>
+    <li><a href="https://huggingface.co/docs/hub/jobs">Jobs documentation</a> for hardware, pricing, volumes, and scheduling</li>
+  </ul>
+  <h2>For coding agents</h2>
+  <p class="small muted">Read <a href="AGENTS.md">AGENTS.md</a>, <a href="llms.txt">llms.txt</a>, and <a href="recipes.json">recipes.json</a> (includes parsed CLI arguments, <code>[tool.hf-jobs]</code> headers, I/O metadata, and verification receipts).</p>
 </div>
 </main>
 <script>
+const SPACE_RAW = 'https://huggingface.co/spaces/uv-scripts/run-on-jobs/raw/main';
 const input = document.getElementById('q');
 const filters = [...document.querySelectorAll('nav button')];
 const items = [...document.querySelectorAll('ul.models>li')];
+const cfgUser = document.getElementById('cfg-user');
+const cfgInput = document.getElementById('cfg-input');
+const cfgPrivate = document.getElementById('cfg-private');
+const cfgDry = document.getElementById('cfg-dry');
+const cfgHideIncompat = document.getElementById('cfg-hide-incompat');
+const hideIncompatWrap = cfgHideIncompat.closest('label');
+const sampleBtns = [...document.querySelectorAll('.seg button')];
+const dsStatus = document.getElementById('ds-status');
+const dsInfoEl = document.getElementById('ds-info');
+
 let task = 'All';
-// While browsing (no search, no task filter) each task shows its first rows; "Show N more" opens the rest.
+let sampleCap = 'default';
+let detectedDs = null; // {id, modality, column, split, rows}
+const flavorSwaps = new WeakMap(); // cmdWrap -> replacement flavor or null
+
+function safeReplace(str, needle, replacement) {
+  return str.replace(needle, () => replacement);
+}
+
+function shellQuoteIfNeeded(val) {
+  return /\s/.test(val) ? `"${val.replace(/"/g, '\\"')}"` : val;
+}
+
+function removeFlag(cmd, flagPattern) {
+  // 1. Flag is the only token on the final continuation line -> drop the whole continuation line.
+  const loneLine = new RegExp(`[ \\t]*\\\\\\n[ \\t]*${flagPattern}(?=[ \\t]*(?:\\n|$))`);
+  if (loneLine.test(cmd)) return cmd.replace(loneLine, '');
+  // 2. Flag is the only token on a mid-chain continuation line -> drop that line, keep prior \.
+  const midChainLine = new RegExp(`(\\\\\\n)[ \\t]*${flagPattern}[ \\t]*\\\\\\n`);
+  if (midChainLine.test(cmd)) return cmd.replace(midChainLine, '$1');
+  // 3. Flag is the first token on a continuation line with more tokens after it -> keep continuation + indent.
+  const leadLine = new RegExp(`(\\\\\\n[ \\t]*)${flagPattern}[ \\t]+`);
+  if (leadLine.test(cmd)) return cmd.replace(leadLine, '$1');
+  // 4. Mid-line flag.
+  return cmd.replace(new RegExp(`[ \\t]+${flagPattern}`), '');
+}
+
+try {
+  const savedUser = localStorage.getItem('run_on_jobs_user');
+  if (savedUser) cfgUser.value = savedUser;
+} catch {}
+
+function cleanUser() {
+  return cfgUser.value.trim().replace(/^@/, '').replace(/[^A-Za-z0-9._-]/g, '');
+}
+
+function modalityCompatible(item) {
+  if (!detectedDs || !detectedDs.modality) return true;
+  const mods = (item.dataset.modality || 'any').split(',');
+  return mods.includes('any') || mods.includes(detectedDs.modality);
+}
+
+// While browsing (no search, no task filter, no incompat hide) each task shows its first 5 rows.
 function apply() {
   const q = input.value.trim().toLowerCase();
-  const browsing = q === '' && task === 'All';
+  const hasModality = Boolean(detectedDs && detectedDs.modality);
+  if (hideIncompatWrap) hideIncompatWrap.hidden = !hasModality;
+  const hideIncompat = Boolean(hasModality && cfgHideIncompat.checked);
+  const browsing = q === '' && task === 'All' && !hideIncompat;
   let visible = 0;
   for (const item of items) {
-    const match = (task === 'All' || item.dataset.task === task) && item.dataset.text.includes(q);
+    const compat = modalityCompatible(item);
+    item.classList.toggle('dimmed', Boolean(hasModality && !compat));
+    const match = (task === 'All' || item.dataset.task === task)
+      && item.dataset.text.includes(q)
+      && (!hideIncompat || compat);
     const expanded = item.closest('section').dataset.expanded === '1';
     item.hidden = !match || (browsing && item.dataset.extra === '1' && !expanded);
     if (match) visible++;
@@ -285,8 +474,293 @@ function apply() {
     if (more) more.hidden = !browsing || section.dataset.expanded === '1';
   }
   document.getElementById('none').hidden = visible > 0;
-  document.getElementById('tools').hidden = q !== '' || task !== 'All';
 }
+
+function rewriteCommand(wrap) {
+  const pre = wrap.querySelector('pre[data-base]');
+  if (!pre) return;
+  let cmd = pre.dataset.base;
+  let io = {};
+  try { io = JSON.parse(wrap.dataset.io || '{}'); } catch {}
+
+  const user = cleanUser();
+  const rawIn = cfgInput.value.trim();
+  const isLocal = rawIn.startsWith('./') || rawIn.startsWith('../') || rawIn.startsWith('/');
+  const isBucket = rawIn.startsWith('hf://buckets/');
+  const isDataset = rawIn && !isLocal && !isBucket && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(rawIn);
+  const activeDs = detectedDs && detectedDs.id === rawIn ? detectedDs : null;
+  const dsCompat = !activeDs || !activeDs.modality
+    || io.input_modality === 'any' || io.input_modality === activeDs.modality;
+  let replacedInput = false;
+
+  // 1. Replace input token cleanly based on structured io metadata.
+  if (rawIn && io.input_token) {
+    if (isLocal && io.supports_local_dir) {
+      cmd = safeReplace(cmd, io.input_token, shellQuoteIfNeeded(rawIn));
+      replacedInput = true;
+    } else if (isBucket && (io.input_kind === 'bucket_mount' || io.input_kind === 'bucket_uri')) {
+      let bucketVal = rawIn;
+      if (io.input_kind === 'bucket_uri' && io.input_glob_suffix && !/[*?]/.test(rawIn)) {
+        bucketVal = rawIn.replace(/\/+$/, '') + '/**';
+      }
+      const target = io.input_token.startsWith('"') ? `"${bucketVal}"` : shellQuoteIfNeeded(bucketVal);
+      cmd = safeReplace(cmd, io.input_token, target);
+      if (wrap.dataset.script === 'ocr/surya-ocr-bucket.py' && rawIn !== 'hf://buckets/uv-scripts/ocr-demo/pages') {
+        cmd = removeFlag(cmd, '--glob\\s+"\\*\\.jpg"');
+      }
+      replacedInput = true;
+    } else if (isDataset && io.input_kind === 'dataset' && dsCompat) {
+      cmd = safeReplace(cmd, io.input_token, rawIn);
+      replacedInput = true;
+      if (rawIn !== io.input_token) {
+        // Strip demo-specific dataset config when user picks a different dataset (e.g. train-gliner2.py).
+        cmd = removeFlag(cmd, '--dataset-config\\s+\\S+');
+      }
+      const slug = rawIn.split('/')[1].toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32);
+      const scriptStem = (wrap.dataset.script || 'out').split('/').pop().replace(/\.py$/, '');
+      if (io.output_token === 'OUTPUT_DATASET') {
+        cmd = safeReplace(cmd, /\bOUTPUT_DATASET\b/, `${user || 'your-username'}/${slug}-${scriptStem}`);
+      }
+      if (activeDs) {
+        const useImgCol = activeDs.modality === 'image' && io.image_column_flag;
+        const isTextOnlyFlag = io.column_flag === '--text-column' || io.column_flag === '--prompt-column';
+        const colFlag = useImgCol ? io.image_column_flag
+          : (!isTextOnlyFlag || !activeDs.modality || activeDs.modality === 'text') ? io.column_flag : null;
+        const colDefault = useImgCol ? io.image_column_default : io.column_default;
+        if (activeDs.column && colFlag) {
+          const flagRe = new RegExp(`(${colFlag})\\s+\\S+`);
+          if (flagRe.test(cmd)) {
+            cmd = safeReplace(cmd, flagRe, `${colFlag} ${activeDs.column}`);
+          } else if (activeDs.column !== colDefault) {
+            cmd += ` ${colFlag} ${activeDs.column}`;
+          }
+        }
+        if (activeDs.split && io.split_flag) {
+          const splitRe = new RegExp(`(${io.split_flag})\\s+\\S+`);
+          if (splitRe.test(cmd)) {
+            cmd = safeReplace(cmd, splitRe, `${io.split_flag} ${activeDs.split}`);
+          } else if (activeDs.split !== 'train') {
+            cmd += ` ${io.split_flag} ${activeDs.split}`;
+          }
+        }
+      }
+    }
+  }
+
+  // Hide the "This command runs on demo..." note once the user replaces the input.
+  const foot = wrap.nextElementSibling;
+  if (foot && foot.classList.contains('recipe-foot')) {
+    foot.hidden = replacedInput && rawIn !== io.input_token;
+  }
+
+  // 2. Replace username placeholder.
+  if (user) {
+    cmd = cmd.replaceAll('your-username', user);
+  }
+
+  // 3. Sample cap (leave curated defaults untouched unless user explicitly picks 10/100/Full).
+  if (io.supports_max_samples && sampleCap !== 'default') {
+    if (sampleCap === 'full') {
+      cmd = removeFlag(cmd, '--max-samples\\s+\\d+');
+    } else if (/--max-samples\s+\d+/.test(cmd)) {
+      cmd = safeReplace(cmd, /--max-samples\s+\d+/, `--max-samples ${sampleCap}`);
+    } else if (wrap.dataset.kind !== 'train') {
+      cmd += ` --max-samples ${sampleCap}`;
+    }
+  }
+
+  // 4. Private toggle.
+  if (cfgPrivate.checked && io.supports_private && !/(?:^|\s)--private(?:\s|$)/.test(cmd)) {
+    cmd += ' --private';
+  }
+
+  // 5. Job-level flags before script URL (flavor swap + dry-run).
+  const swappedFlavor = flavorSwaps.get(wrap);
+  const jobPrefixFlags = [];
+  if (swappedFlavor) {
+    if (/--flavor\s+\S+/.test(cmd)) {
+      cmd = safeReplace(cmd, /--flavor\s+\S+/, `--flavor ${swappedFlavor}`);
+    } else {
+      jobPrefixFlags.push(`--flavor ${swappedFlavor}`);
+    }
+  }
+  if (cfgDry.checked && !/(?:^|\s)--dry-run(?:\s|$)/.test(cmd)) {
+    jobPrefixFlags.push('--dry-run');
+  }
+  if (jobPrefixFlags.length) {
+    cmd = cmd.replace(/^(hf jobs (?:uv )?run)/, (_, head) => `${head} ${jobPrefixFlags.join(' ')}`);
+  }
+
+  pre.textContent = cmd;
+}
+
+function rewriteAll() {
+  for (const wrap of document.querySelectorAll('.cmd-wrap')) rewriteCommand(wrap);
+  const user = cleanUser();
+  for (const note of document.querySelectorAll('.recipe-foot')) {
+    if (!note.dataset.baseText) note.dataset.baseText = note.textContent;
+    note.textContent = user ? note.dataset.baseText.replaceAll('your-username', user) : note.dataset.baseText;
+  }
+  for (const pre of document.querySelectorAll('.examples .cmd pre')) {
+    if (!pre.dataset.base) pre.dataset.base = pre.textContent;
+    pre.textContent = user ? pre.dataset.base.replaceAll('your-username', user) : pre.dataset.base;
+  }
+}
+
+// Live Hub dataset /info inspection (CORS-enabled).
+let inspectTimer = null;
+let inspectSeq = 0;
+function classifyFeatures(features) {
+  const entries = Object.entries(features || {});
+  if (!entries.length) return { modality: null, column: null };
+  let imageCol = null, audioCol = null, videoCol = null, textCol = null, preferredTextCol = null;
+  for (const [col, spec] of entries) {
+    if (!spec || typeof spec !== 'object') continue;
+    const t = spec._type === 'Value' ? spec.dtype : (spec._type || spec.dtype);
+    if (t === 'Image' && !imageCol) imageCol = col;
+    else if (t === 'Audio' && !audioCol) audioCol = col;
+    else if (t === 'Video' && !videoCol) videoCol = col;
+    else if ((t === 'string' || t === 'large_string') && !/^(id|url|source|filename)$|(_id|\bid)$/i.test(col)) {
+      if (!textCol) textCol = col;
+      if (!preferredTextCol && /^(text|title|content|prompt|sentence|review|document|body|abstract|question)$/i.test(col)) {
+        preferredTextCol = col;
+      }
+    }
+  }
+  if (videoCol) return { modality: 'video', column: videoCol };
+  if (audioCol) return { modality: 'audio', column: audioCol };
+  if (imageCol) return { modality: 'image', column: imageCol };
+  if (preferredTextCol || textCol) return { modality: 'text', column: preferredTextCol || textCol };
+  return { modality: null, column: null };
+}
+
+function unwrapDatasetInfo(rawInfo) {
+  if (!rawInfo || typeof rawInfo !== 'object') return { info: {}, config: null };
+  if (rawInfo.features || rawInfo.splits) return { info: rawInfo, config: rawInfo.config_name || null };
+  for (const [cfg, val] of Object.entries(rawInfo)) {
+    if (val && typeof val === 'object' && (val.features || val.splits)) {
+      return { info: val, config: cfg };
+    }
+  }
+  return { info: {}, config: null };
+}
+
+function scheduleInspect() {
+  clearTimeout(inspectTimer);
+  const seq = ++inspectSeq;
+  const raw = cfgInput.value.trim();
+  const isLocal = raw.startsWith('./') || raw.startsWith('../') || raw.startsWith('/');
+  const isBucket = raw.startsWith('hf://buckets/');
+  const isDataset = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(raw);
+  if (!raw) {
+    detectedDs = null;
+    cfgHideIncompat.checked = false;
+    dsStatus.hidden = true;
+    apply();
+    rewriteAll();
+    return;
+  }
+  if (isLocal) {
+    detectedDs = null;
+    cfgHideIncompat.checked = false;
+    dsInfoEl.textContent = `Local folder ${raw} — substituted into bucket-mount recipes (-v ${raw}:/input:ro).`;
+    dsStatus.hidden = false;
+    apply();
+    rewriteAll();
+    return;
+  }
+  if (isBucket) {
+    detectedDs = null;
+    cfgHideIncompat.checked = false;
+    dsInfoEl.textContent = `Bucket ${raw} — substituted into bucket-compatible recipes.`;
+    dsStatus.hidden = false;
+    apply();
+    rewriteAll();
+    return;
+  }
+  if (!isDataset) {
+    detectedDs = null;
+    cfgHideIncompat.checked = false;
+    dsStatus.hidden = true;
+    apply();
+    rewriteAll();
+    return;
+  }
+  if (detectedDs && detectedDs.id !== raw) {
+    detectedDs = null;
+    apply();
+    rewriteAll();
+  }
+  dsInfoEl.textContent = `Inspecting ${raw}…`;
+  dsStatus.hidden = false;
+  inspectTimer = setTimeout(async () => {
+    try {
+      const resp = await fetch(`https://datasets-server.huggingface.co/info?dataset=${encodeURIComponent(raw)}`);
+      if (seq !== inspectSeq) return;
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (seq !== inspectSeq) return;
+      const { info, config } = unwrapDatasetInfo(data.dataset_info);
+      const { modality, column } = classifyFeatures(info.features);
+      const splits = info.splits || {};
+      const splitName = splits.train ? 'train' : Object.keys(splits)[0] || null;
+      const rows = splitName && splits[splitName] ? splits[splitName].num_examples : null;
+      detectedDs = { id: raw, modality, column, split: splitName, rows };
+      const bits = [
+        `${raw}: ${modality ? `${modality} dataset` : 'dataset'}`,
+        config && config !== 'default' ? `config ${config}` : null,
+        splitName ? `split ${splitName}` : null,
+        column ? `column ${column}` : null,
+        rows != null ? `${Number(rows).toLocaleString()} rows` : null,
+      ].filter(Boolean);
+      dsInfoEl.textContent = bits.join(' · ');
+      dsStatus.hidden = false;
+      apply();
+      rewriteAll();
+    } catch {
+      if (seq !== inspectSeq) return;
+      detectedDs = { id: raw, modality: null, column: null, split: null, rows: null };
+      dsInfoEl.textContent = `${raw} (could not inspect public schema — private or non-viewer dataset; still substituted into dataset commands).`;
+      dsStatus.hidden = false;
+      apply();
+      rewriteAll();
+    }
+  }, 350);
+}
+
+cfgUser.addEventListener('input', () => {
+  try { localStorage.setItem('run_on_jobs_user', cfgUser.value.trim()); } catch {}
+  rewriteAll();
+});
+cfgInput.addEventListener('input', () => { rewriteAll(); scheduleInspect(); });
+cfgPrivate.addEventListener('change', rewriteAll);
+cfgDry.addEventListener('change', rewriteAll);
+cfgHideIncompat.addEventListener('change', apply);
+document.getElementById('ds-clear').addEventListener('click', () => {
+  clearTimeout(inspectTimer);
+  ++inspectSeq;
+  cfgInput.value = '';
+  cfgHideIncompat.checked = false;
+  detectedDs = null;
+  dsStatus.hidden = true;
+  apply();
+  rewriteAll();
+});
+for (const btn of sampleBtns) {
+  btn.addEventListener('click', () => {
+    sampleCap = btn.dataset.samples;
+    for (const other of sampleBtns) other.setAttribute('aria-pressed', other === btn);
+    rewriteAll();
+  });
+}
+for (const btn of document.querySelectorAll('.try-links button')) {
+  btn.addEventListener('click', () => {
+    cfgInput.value = btn.dataset.try;
+    rewriteAll();
+    scheduleInspect();
+  });
+}
+
 input.addEventListener('input', apply);
 for (const more of document.querySelectorAll('.show-more')) {
   more.addEventListener('click', () => { more.closest('section').dataset.expanded = '1'; apply(); });
@@ -300,32 +774,106 @@ for (const button of filters) {
   });
 }
 apply();
-// ?model=org/name opens the page at that model. The Hub passes the query string of the Space page to this page.
-const wantedModel = (new URLSearchParams(location.search).get('model') || '').trim().toLowerCase();
-if (wantedModel) {
-  const matches = items.filter(item => item.dataset.model === wantedModel);
+
+function jumpToModel(modelId, smooth = false) {
+  const key = modelId.trim().toLowerCase();
+  const matches = items.filter(item => item.dataset.model === key);
+  if (!matches.length) return false;
+  const q = input.value.trim().toLowerCase();
+  if (q && !matches.some(item => item.dataset.text.includes(q))) input.value = '';
+  if (detectedDs && cfgHideIncompat.checked && !matches.some(modalityCompatible)) cfgHideIncompat.checked = false;
   for (const item of matches) item.closest('section').dataset.expanded = '1';
-  apply();
-  for (const item of matches) item.querySelector('details').open = true;
-  if (matches.length) {
-    matches[0].scrollIntoView();
-    // The example image above can load later and move the list, so scroll again once the page has loaded.
-    addEventListener('load', () => matches[0].scrollIntoView());
+  if (task !== 'All' && !matches.some(item => item.dataset.task === task)) {
+    filters[0].click();
   } else {
+    apply();
+  }
+  for (const item of matches) item.querySelector('details').open = true;
+  matches[0].scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+  return true;
+}
+
+for (const qp of document.querySelectorAll('.qpick')) {
+  qp.addEventListener('click', () => jumpToModel(qp.dataset.jump, true));
+}
+
+// ?model=org/name opens the page at that model; also fall back to Hub model-page document.referrer.
+function detectWantedModel() {
+  const param = (new URLSearchParams(location.search).get('model') || '').trim();
+  if (param) return param;
+  try {
+    if (document.referrer) {
+      const ref = new URL(document.referrer);
+      if (ref.hostname === 'huggingface.co') {
+        const parts = ref.pathname.replace(/^\/+|\/+$/g, '').split('/');
+        const skip = new Set(['spaces', 'datasets', 'docs', 'collections', 'settings', 'blog', 'papers', 'models', 'organizations', 'tasks', 'containers', 'buckets']);
+        if (parts.length >= 2 && !skip.has(parts[0])) {
+          return `${parts[0]}/${parts[1]}`;
+        }
+      }
+    }
+  } catch {}
+  return '';
+}
+
+const wantedModel = detectWantedModel();
+if (wantedModel) {
+  if (!jumpToModel(wantedModel) && new URLSearchParams(location.search).get('model')) {
     input.value = wantedModel;
     apply();
     document.getElementById('find').scrollIntoView();
   }
 }
-// Prices come from the public Jobs hardware list at page load, so they match what Jobs charges today.
+
+// Live prices AND availability from the public Jobs hardware endpoint.
+const FALLBACK_FLAVORS = {
+  'a100-large': 'rtx-pro-6000',
+  'a10g-large': 'l40sx1',
+};
 fetch('https://huggingface.co/api/jobs/hardware').then(response => response.json()).then(flavors => {
-  const perHour = {};
-  for (const flavor of flavors) perHour[flavor.name] = flavor.unitCostUSD * (flavor.unitLabel === 'minute' ? 60 : 1);
+  const infoByName = {};
+  for (const f of flavors) {
+    infoByName[f.name] = {
+      perHour: f.unitCostUSD * (f.unitLabel === 'minute' ? 60 : 1),
+      availability: f.availability || 'available',
+    };
+  }
+  const fmtPrice = p => `$${p < 10 ? p.toFixed(2) : p.toFixed(0)}/h`;
   for (const slot of document.querySelectorAll('.price[data-flavor]')) {
-    const price = perHour[slot.dataset.flavor];
-    if (price) slot.textContent = ` (about $${price < 10 ? price.toFixed(2) : price.toFixed(0)}/h at today's price)`;
+    const info = infoByName[slot.dataset.flavor];
+    if (info && info.perHour) slot.textContent = ` (${fmtPrice(info.perHour)})`;
+  }
+  for (const slot of document.querySelectorAll('.avail[data-flavor]')) {
+    const info = infoByName[slot.dataset.flavor];
+    if (info && info.availability === 'low') {
+      slot.innerHTML = '<span class="tag-low" title="Capacity is currently low — consider switching flavor or adding --scheduling-timeout 5m">low capacity</span>';
+    }
+  }
+  for (const slot of document.querySelectorAll('.swap-slot[data-flavor]')) {
+    const baseFlavor = slot.dataset.flavor;
+    const alt = FALLBACK_FLAVORS[baseFlavor];
+    if (!alt) continue;
+    const baseInfo = infoByName[baseFlavor];
+    const altInfo = infoByName[alt];
+    if (baseInfo && baseInfo.availability === 'low' && altInfo && altInfo.availability === 'available') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swap-btn';
+      btn.textContent = `Use ${alt} (${fmtPrice(altInfo.perHour)})`;
+      btn.title = `${baseFlavor} has low capacity right now; toggle --flavor ${alt}`;
+      btn.addEventListener('click', () => {
+        const wrap = slot.closest('.cmd-wrap');
+        const active = flavorSwaps.get(wrap) === alt;
+        flavorSwaps.set(wrap, active ? null : alt);
+        btn.textContent = active ? `Use ${alt} (${fmtPrice(altInfo.perHour)})` : `Using ${alt} ✕`;
+        rewriteCommand(wrap);
+      });
+      slot.appendChild(btn);
+    }
   }
 }).catch(() => {});
+
+// Worked examples tabs.
 const stepButtons = [...document.querySelectorAll('.switch button')];
 const steps = [...document.querySelectorAll('[data-step]')];
 function showStep(name) {
@@ -334,21 +882,78 @@ function showStep(name) {
 }
 for (const button of stepButtons) button.addEventListener('click', () => showStep(button.dataset.show));
 showStep(stepButtons[0].dataset.show);
-document.addEventListener('click', event => {
-  if (!event.target.matches('.copy') || event.target.id === 'clear') return;
-  const button = event.target;
-  const pre = button.previousElementSibling;
-  const done = () => { button.textContent = 'Copied'; setTimeout(() => { button.textContent = 'Copy'; }, 1400); };
-  const selectText = () => {
-    const range = document.createRange();
-    range.selectNodeContents(pre);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-    button.textContent = 'Selected';
+
+function copyText(text, button, fallbackEl) {
+  if (!button.dataset.label) button.dataset.label = button.textContent;
+  const original = button.dataset.label;
+  clearTimeout(button._copyTimer);
+  const flash = label => {
+    button.textContent = label;
+    button._copyTimer = setTimeout(() => { button.textContent = original; }, 1400);
   };
-  if (!navigator.clipboard) { selectText(); return; }
-  navigator.clipboard.writeText(pre.textContent).then(done).catch(selectText);
+  const textareaFallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { flash('Copied'); return true; }
+    } catch {}
+    return false;
+  };
+  const selectFallback = () => {
+    if (textareaFallback()) return;
+    if (fallbackEl) {
+      const range = document.createRange();
+      range.selectNodeContents(fallbackEl);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      flash('Selected');
+    } else {
+      flash('Copy blocked');
+    }
+  };
+  if (!navigator.clipboard || !navigator.clipboard.writeText) { selectFallback(); return; }
+  navigator.clipboard.writeText(text).then(() => flash('Copied')).catch(selectFallback);
+}
+
+document.getElementById('copy-agent-top').addEventListener('click', event => {
+  const prompt = `Read ${SPACE_RAW}/AGENTS.md and fetch ${SPACE_RAW}/recipes.json, then help me choose a recipe, preview it with --dry-run, and run it on my data with Hugging Face Jobs.`;
+  copyText(prompt, event.currentTarget);
 });
+
+document.addEventListener('click', event => {
+  const copyBtn = event.target.closest('.copy');
+  if (copyBtn) {
+    const wrap = copyBtn.closest('.cmd-wrap');
+    const pre = wrap ? wrap.querySelector('pre') : copyBtn.previousElementSibling;
+    if (pre) copyText(pre.textContent, copyBtn, pre);
+    return;
+  }
+  const agentBtn = event.target.closest('.copy-agent');
+  if (agentBtn) {
+    const wrap = agentBtn.closest('.cmd-wrap');
+    const model = agentBtn.dataset.model || (wrap && wrap.dataset.model) || '';
+    const script = agentBtn.dataset.script || (wrap && wrap.dataset.script) || '';
+    const url = agentBtn.dataset.url || (wrap && wrap.dataset.url) || '';
+    const pre = wrap && wrap.querySelector('pre');
+    const cmd = pre ? pre.textContent : '';
+    const lines = [
+      `Help me run ${model} on Hugging Face Jobs using the uv-scripts recipe ${script} (${url}).`,
+      `Read ${SPACE_RAW}/AGENTS.md and check this script's entry (including its parsed CLI args) in ${SPACE_RAW}/recipes.json.`,
+      cmd ? `Starting command:\n${cmd}` : 'Check its required arguments in recipes.json first.',
+      'Check `hf jobs hardware` availability, confirm my input/output paths and cost with `--dry-run` before submitting, add `--label via=run-on-jobs`, and inspect sample output rows after the job completes.',
+    ];
+    copyText(lines.join('\n\n'), agentBtn);
+  }
+});
+
+rewriteAll();
 </script>
 </body>
 </html>

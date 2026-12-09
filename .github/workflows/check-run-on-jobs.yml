@@ -13,8 +13,15 @@ on:
       - 'gliner/**'
       - 'embeddings/**'
       - 'vllm/**'
+      - 'object-detection/**'
+      - 'deduplication/**'
+      - 'build-atlas/**'
+      - 'iiif-tiles/**'
+      - 'data-processing/**'
+      - 'maintenance/verifications.jsonl'
       - 'tools/build-catalog.py'
       - 'tools/run-on-jobs-template.html'
+      - 'tests/test_build_catalog.py'
       - '.github/workflows/check-run-on-jobs.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -33,5 +40,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Catalog regression tests
+        run: python3 tests/test_build_catalog.py
       - name: Commands run as pasted and declared models exist
         run: python3 tools/build-catalog.py --verify-models
