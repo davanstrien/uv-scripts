@@ -420,6 +420,20 @@ function shellQuoteIfNeeded(val) {
   return /\s/.test(val) ? `"${val.replace(/"/g, '\\"')}"` : val;
 }
 
+function removeFlag(cmd, flagPattern) {
+  // 1. Flag is the only token on the final continuation line -> drop the whole continuation line.
+  const loneLine = new RegExp(`[ \\t]*\\\\\\n[ \\t]*${flagPattern}(?=[ \\t]*(?:\\n|$))`);
+  if (loneLine.test(cmd)) return cmd.replace(loneLine, '');
+  // 2. Flag is the only token on a mid-chain continuation line -> drop that line, keep prior \.
+  const midChainLine = new RegExp(`(\\\\\\n)[ \\t]*${flagPattern}[ \\t]*\\\\\\n`);
+  if (midChainLine.test(cmd)) return cmd.replace(midChainLine, '$1');
+  // 3. Flag is the first token on a continuation line with more tokens after it -> keep continuation + indent.
+  const leadLine = new RegExp(`(\\\\\\n[ \\t]*)${flagPattern}[ \\t]+`);
+  if (leadLine.test(cmd)) return cmd.replace(leadLine, '$1');
+  // 4. Mid-line flag.
+  return cmd.replace(new RegExp(`[ \\t]+${flagPattern}`), '');
+}
+
 try {
   const savedUser = localStorage.getItem('run_on_jobs_user');
   if (savedUser) cfgUser.value = savedUser;
@@ -471,8 +485,9 @@ function rewriteCommand(wrap) {
   const isLocal = rawIn.startsWith('./') || rawIn.startsWith('../') || rawIn.startsWith('/');
   const isBucket = rawIn.startsWith('hf://buckets/');
   const isDataset = rawIn && !isLocal && !isBucket && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(rawIn);
-  const dsCompat = !detectedDs || !detectedDs.modality
-    || io.input_modality === 'any' || io.input_modality === detectedDs.modality;
+  const activeDs = detectedDs && detectedDs.id === rawIn ? detectedDs : null;
+  const dsCompat = !activeDs || !activeDs.modality
+    || io.input_modality === 'any' || io.input_modality === activeDs.modality;
   let replacedInput = false;
 
   // 1. Replace input token cleanly based on structured io metadata.
@@ -488,7 +503,7 @@ function rewriteCommand(wrap) {
       const target = io.input_token.startsWith('"') ? `"${bucketVal}"` : shellQuoteIfNeeded(bucketVal);
       cmd = safeReplace(cmd, io.input_token, target);
       if (wrap.dataset.script === 'ocr/surya-ocr-bucket.py' && rawIn !== 'hf://buckets/uv-scripts/ocr-demo/pages') {
-        cmd = cmd.replace(/\s+--glob\s+"\*\.jpg"/, '');
+        cmd = removeFlag(cmd, '--glob\\s+"\\*\\.jpg"');
       }
       replacedInput = true;
     } else if (isDataset && io.input_kind === 'dataset' && dsCompat) {
@@ -496,28 +511,31 @@ function rewriteCommand(wrap) {
       replacedInput = true;
       if (rawIn !== io.input_token) {
         // Strip demo-specific dataset config when user picks a different dataset (e.g. train-gliner2.py).
-        cmd = cmd.replace(/\s+--dataset-config\s+\S+/, '');
+        cmd = removeFlag(cmd, '--dataset-config\\s+\\S+');
       }
       const slug = rawIn.split('/')[1].toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32);
       const scriptStem = (wrap.dataset.script || 'out').split('/').pop().replace(/\.py$/, '');
       if (io.output_token === 'OUTPUT_DATASET') {
         cmd = safeReplace(cmd, /\bOUTPUT_DATASET\b/, `${user || 'your-username'}/${slug}-${scriptStem}`);
       }
-      if (detectedDs && detectedDs.id === rawIn) {
-        if (detectedDs.column && io.column_flag) {
-          const flagRe = new RegExp(`(${io.column_flag})\\s+\\S+`);
+      if (activeDs) {
+        const useImgCol = activeDs.modality === 'image' && io.image_column_flag;
+        const colFlag = useImgCol ? io.image_column_flag : io.column_flag;
+        const colDefault = useImgCol ? io.image_column_default : io.column_default;
+        if (activeDs.column && colFlag) {
+          const flagRe = new RegExp(`(${colFlag})\\s+\\S+`);
           if (flagRe.test(cmd)) {
-            cmd = safeReplace(cmd, flagRe, `${io.column_flag} ${detectedDs.column}`);
-          } else if (detectedDs.column !== io.column_default) {
-            cmd += ` ${io.column_flag} ${detectedDs.column}`;
+            cmd = safeReplace(cmd, flagRe, `${colFlag} ${activeDs.column}`);
+          } else if (activeDs.column !== colDefault) {
+            cmd += ` ${colFlag} ${activeDs.column}`;
           }
         }
-        if (detectedDs.split && detectedDs.split !== 'train' && io.split_flag) {
+        if (activeDs.split && activeDs.split !== 'train' && io.split_flag) {
           const splitRe = new RegExp(`(${io.split_flag})\\s+\\S+`);
           if (splitRe.test(cmd)) {
-            cmd = safeReplace(cmd, splitRe, `${io.split_flag} ${detectedDs.split}`);
+            cmd = safeReplace(cmd, splitRe, `${io.split_flag} ${activeDs.split}`);
           } else {
-            cmd += ` ${io.split_flag} ${detectedDs.split}`;
+            cmd += ` ${io.split_flag} ${activeDs.split}`;
           }
         }
       }
@@ -538,7 +556,7 @@ function rewriteCommand(wrap) {
   // 3. Sample cap (leave curated defaults untouched unless user explicitly picks 10/100/Full).
   if (io.supports_max_samples && sampleCap !== 'default') {
     if (sampleCap === 'full') {
-      cmd = cmd.replace(/\s+--max-samples\s+\d+/, '');
+      cmd = removeFlag(cmd, '--max-samples\\s+\\d+');
     } else if (/--max-samples\s+\d+/.test(cmd)) {
       cmd = safeReplace(cmd, /--max-samples\s+\d+/, `--max-samples ${sampleCap}`);
     } else if (wrap.dataset.kind !== 'train') {
@@ -657,6 +675,11 @@ function scheduleInspect() {
     apply();
     rewriteAll();
     return;
+  }
+  if (detectedDs && detectedDs.id !== raw) {
+    detectedDs = null;
+    apply();
+    rewriteAll();
   }
   const seq = ++inspectSeq;
   dsInfoEl.textContent = `Inspecting ${raw}…`;

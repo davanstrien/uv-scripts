@@ -600,7 +600,7 @@ def load_verifications():
         if not model:
             m = re.search(r"--model\s+([A-Za-z0-9][\w.-]*/[\w.+-]+)", record.get("notes") or "")
             if m:
-                model = m.group(1)
+                model = m.group(1).rstrip(".")
         key = (script, model)
         prev = latest.get(key)
         if prev is None or (record.get("date") or "") >= (prev.get("date") or ""):
@@ -662,6 +662,8 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
             column_flag = candidate
             column_default = arg_by_name[candidate].get("default")
             break
+    image_column_flag = "--image-column" if "--image-column" in arg_names else None
+    image_column_default = arg_by_name["--image-column"].get("default") if image_column_flag else None
     split_flag = "--split" if "--split" in arg_names else None
     supports_private = "--private" in arg_names
     supports_max_samples = "--max-samples" in arg_names
@@ -749,6 +751,8 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
         "input_modality": input_modality,
         "column_flag": column_flag,
         "column_default": column_default,
+        "image_column_flag": image_column_flag,
+        "image_column_default": image_column_default,
         "split_flag": split_flag,
         "supports_private": supports_private,
         "supports_max_samples": supports_max_samples,

@@ -96,6 +96,7 @@ def test_data_tools_promoted_and_not_declared():
     # atlas-export.py prepends username itself, so --space-name must not contain your-username/.
     assert "--space-name my-atlas" in tools["build-atlas/atlas-export.py"]["command"]
     assert tools["build-atlas/atlas-export.py"]["io"]["input_modality"] == "any"
+    assert tools["build-atlas/atlas-export.py"]["io"]["image_column_flag"] == "--image-column"
     # 3-positional semantic-dedupe.py must record the output repo, not the column positional.
     assert tools["deduplication/semantic-dedupe.py"]["io"]["output_token"] == "your-username/dataset-deduped"
     assert "--max-samples 10" in tools["deduplication/semantic-dedupe.py"]["command"]
@@ -126,7 +127,10 @@ def test_verifications_are_model_aware_and_preserve_commit():
     assert cohere["CohereLabs/cohere-transcribe-2.0-nano"]["job_url"].endswith("6b17ecd0a6a3f2fb2a44fd5d")
     assert cohere["CohereLabs/cohere-transcribe-2.0"]["commit"] == "03987c9"
 
-    # Multi-model embedding runs link to their own job URLs; non-default failed models do not clobber.
+    # Multi-model embedding runs link to their own job URLs; trailing periods on --model notes are stripped.
+    ver = bc.load_verifications()
+    assert ("embeddings/generate-embeddings.py", "nomic-ai/nomic-embed-text-v1.5") in ver
+    assert ("embeddings/generate-embeddings.py", "nomic-ai/nomic-embed-text-v1.5.") not in ver
     emb = {r["models"][0]: r["verification"] for r in recipes if r["script"] == "embeddings/generate-embeddings.py"}
     assert emb["BAAI/bge-m3"]["job_url"].endswith("6af33f709737d9a9e090e7bc")
     assert emb["sentence-transformers/all-MiniLM-L6-v2"]["job_url"].endswith("6af342969737d9a9e090ef50")
