@@ -1,7 +1,12 @@
-"""Regression tests for tools/build-catalog.py (Run on Jobs Space generator)."""
+"""Regression tests for tools/build-catalog.py (Run on Jobs Space generator).
+
+Runnable directly (`python3 tests/test_build_catalog.py`) or with pytest.
+"""
 
 import importlib.util
 import json
+import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,14 +85,66 @@ def test_missing_core_ocr_and_bucket_variants_included():
 
 def test_data_tools_promoted_and_not_declared():
     recipes = bc.load_recipes()
-    tools = [r for r in recipes if r["task"] == bc.DATA_TOOLS_TASK]
+    tools = {r["script"]: r for r in recipes if r["task"] == bc.DATA_TOOLS_TASK}
     assert len(tools) == len(bc.DATA_TOOL_RECIPES)
-    for tool in tools:
+    for tool in tools.values():
         assert tool["declared"] is False
         assert tool["hub_model"] is False
         assert tool["command"]
         assert "your-token-here" not in tool["command"]
         assert "get_token()" not in tool["command"]
+    # atlas-export.py prepends username itself, so --space-name must not contain your-username/.
+    assert "--space-name my-atlas" in tools["build-atlas/atlas-export.py"]["command"]
+    assert tools["build-atlas/atlas-export.py"]["io"]["input_modality"] == "any"
+    # 3-positional semantic-dedupe.py must record the output repo, not the column positional.
+    assert tools["deduplication/semantic-dedupe.py"]["io"]["output_token"] == "your-username/dataset-deduped"
+    assert "--max-samples 10" in tools["deduplication/semantic-dedupe.py"]["command"]
+
+
+def test_io_and_flavor_fallbacks():
+    by_script = {}
+    for r in bc.load_recipes():
+        by_script.setdefault(r["script"], []).append(r)
+
+    # train-kev.py uses a single RW mount (:/mnt/kev), so local-dir (:ro) swap must be False.
+    assert by_script["classification/train-kev.py"][0]["io"]["supports_local_dir"] is False
+    # Documented recipes with --flavor in command must populate flavor.
+    assert by_script["sam3/detect-objects.py"][0]["flavor"] == "a100-large"
+    assert by_script["classification/train-setfit.py"][0]["flavor"] == "cpu-basic"
+    assert by_script["gliner/extract-entities.py"][0]["flavor"] == "t4-small"
+    # cohere-transcribe-2-saturate.py records glob suffix for bare-bucket rewriting.
+    assert by_script["transcription/cohere-transcribe-2-saturate.py"][0]["io"]["input_glob_suffix"] == "/**/*.mp3"
+    # generate-responses.py records column_default so text datasets still pass --prompt-column.
+    assert by_script["vllm/generate-responses.py"][0]["io"]["column_flag"] == "--prompt-column"
+    assert by_script["vllm/generate-responses.py"][0]["io"]["column_default"] is None
+
+
+def test_verifications_are_model_aware_and_preserve_commit():
+    recipes = bc.load_recipes()
+    cohere = {r["models"][0]: r["verification"] for r in recipes if r["script"] == "transcription/cohere-transcribe-2.py"}
+    assert cohere["CohereLabs/cohere-transcribe-2.0"]["job_url"].endswith("6b17ef8fa6a3f2fb2a451b5c")
+    assert cohere["CohereLabs/cohere-transcribe-2.0-nano"]["job_url"].endswith("6b17ecd0a6a3f2fb2a44fd5d")
+    assert cohere["CohereLabs/cohere-transcribe-2.0"]["commit"] == "03987c9"
+
+    # Multi-model embedding runs link to their own job URLs; non-default failed models do not clobber.
+    emb = {r["models"][0]: r["verification"] for r in recipes if r["script"] == "embeddings/generate-embeddings.py"}
+    assert emb["BAAI/bge-m3"]["job_url"].endswith("6af33f709737d9a9e090e7bc")
+    assert emb["sentence-transformers/all-MiniLM-L6-v2"]["job_url"].endswith("6af342969737d9a9e090ef50")
+    assert emb["BAAI/bge-m3"]["outcome"] == "pass"
+
+    # Non-default train-timm backbones without their own verification entry do not inherit convnext_tiny's job URL.
+    timm = {r["models"][0]: r["verification"] for r in recipes if r["script"] == "classification/train-timm.py"}
+    assert timm["timm/convnext_tiny.in12k_ft_in1k"] is not None
+    assert timm["timm/vit_small_patch16_224.augreg_in21k_ft_in1k"] is None
+
+
+def test_deep_links_are_url_encoded():
+    recipes = bc.load_recipes()
+    out = bc.generate(recipes, {})
+    for href in re.findall(r'href="([^"]+\?model=[^"]+)"', out["index.html"]):
+        assert " " not in href, f"Unencoded space in deep link: {href}"
+        assert "→" not in href, f"Unencoded arrow in deep link: {href}"
+        assert "(" not in href, f"Unencoded paren in deep link: {href}"
 
 
 def test_agent_manifest_schema_and_generated_files():
@@ -109,3 +166,12 @@ def test_agent_manifest_schema_and_generated_files():
     fast_imgs = [r for r in manifest["recipes"] if r.get("fast_image")]
     assert any(r["script"] == "ocr/pp-ocrv6.py" for r in fast_imgs)
     assert any(r["script"] == "ocr/paddleocr-vl-1.8.py" for r in fast_imgs)
+
+
+if __name__ == "__main__":
+    tests = [name for name in sorted(globals()) if name.startswith("test_")]
+    for name in tests:
+        globals()[name]()
+        print(f"PASS {name}")
+    print(f"All {len(tests)} tests passed.")
+    sys.exit(0)

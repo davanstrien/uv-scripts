@@ -7,6 +7,12 @@
 <title>Run on Jobs</title>
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 <meta name="description" content="Run Hugging Face models over your own data on HF Jobs, with one command.">
+<script>
+try {
+  const th = new URLSearchParams(location.search).get('__theme');
+  if (th === 'dark' || th === 'light') document.documentElement.dataset.theme = th;
+} catch {}
+</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono&display=swap">
 <style>
 :root{
@@ -77,6 +83,7 @@ nav button[aria-pressed="true"] .count{color:inherit;opacity:.75}
 .seg button{all:unset;cursor:pointer;font:500 12px var(--text);padding:4px 8px;color:var(--muted);background:var(--bg)}
 .seg button+button{border-left:1px solid var(--rule)}
 .seg button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
 .chk{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none;white-space:nowrap}
 .chk input{margin:0;accent-color:var(--link)}
 
@@ -84,10 +91,12 @@ nav button[aria-pressed="true"] .count{color:inherit;opacity:.75}
 .try-links{font-size:12.5px;color:var(--muted)}
 .try-links button,.qpick{all:unset;cursor:pointer;color:var(--link);font:inherit}
 .try-links button:hover,.qpick:hover{text-decoration:underline}
+.try-links button:focus-visible,.qpick:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 #ds-status{font-size:12.5px;padding:6px 10px;background:var(--panel);border:1px solid var(--rule);
   border-radius:6px;margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 #ds-status[hidden]{display:none}
 #ds-status .ds-clear{all:unset;cursor:pointer;color:var(--link);font-size:12.5px}
+#ds-status .ds-clear:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 
 /* Collapsible worked examples */
 .examples{background:var(--panel);border:1px solid var(--rule);border-radius:8px;margin:0 0 16px}
@@ -101,6 +110,7 @@ nav button[aria-pressed="true"] .count{color:inherit;opacity:.75}
 .switch button{all:unset;cursor:pointer;border:1px solid var(--rule);background:var(--bg);
   border-radius:6px;padding:2px 9px;color:var(--fg);font-size:13.5px}
 .switch button[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.switch button:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .proof{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin:10px 0}
 .proof figure{margin:0;min-width:0}
 .proof figcaption{font-size:12.5px;color:var(--muted);margin-bottom:4px}
@@ -193,7 +203,8 @@ ul.plain{list-style:none;margin:4px 0 0;padding:0;font-size:14px}
     <input id="cfg-user" type="text" aria-label="Your Hugging Face username" placeholder="HF username" autocomplete="username" spellcheck="false">
     <input id="cfg-input" type="text" aria-label="Your dataset, bucket, or local folder" placeholder="Your dataset (org/name), hf://buckets/…, or ./dir" autocomplete="off" spellcheck="false">
     <div class="seg" role="group" aria-label="Sample limit">
-      <button type="button" data-samples="10" aria-pressed="true">10</button>
+      <button type="button" data-samples="default" aria-pressed="true" title="Keep each recipe's curated sample size">Default</button>
+      <button type="button" data-samples="10" aria-pressed="false">10</button>
       <button type="button" data-samples="100" aria-pressed="false">100</button>
       <button type="button" data-samples="full" aria-pressed="false">Full</button>
     </div>
@@ -397,9 +408,17 @@ const dsStatus = document.getElementById('ds-status');
 const dsInfoEl = document.getElementById('ds-info');
 
 let task = 'All';
-let sampleCap = '10';
+let sampleCap = 'default';
 let detectedDs = null; // {id, modality, column, split, rows}
 const flavorSwaps = new WeakMap(); // cmdWrap -> replacement flavor or null
+
+function safeReplace(str, needle, replacement) {
+  return str.replace(needle, () => replacement);
+}
+
+function shellQuoteIfNeeded(val) {
+  return /\s/.test(val) ? `"${val.replace(/"/g, '\\"')}"` : val;
+}
 
 try {
   const savedUser = localStorage.getItem('run_on_jobs_user');
@@ -452,34 +471,51 @@ function rewriteCommand(wrap) {
   const isLocal = rawIn.startsWith('./') || rawIn.startsWith('../') || rawIn.startsWith('/');
   const isBucket = rawIn.startsWith('hf://buckets/');
   const isDataset = rawIn && !isLocal && !isBucket && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(rawIn);
+  const dsCompat = !detectedDs || !detectedDs.modality
+    || io.input_modality === 'any' || io.input_modality === detectedDs.modality;
+  let replacedInput = false;
 
   // 1. Replace input token cleanly based on structured io metadata.
   if (rawIn && io.input_token) {
     if (isLocal && io.supports_local_dir) {
-      cmd = cmd.replace(io.input_token, rawIn);
+      cmd = safeReplace(cmd, io.input_token, shellQuoteIfNeeded(rawIn));
+      replacedInput = true;
     } else if (isBucket && (io.input_kind === 'bucket_mount' || io.input_kind === 'bucket_uri')) {
-      const target = io.input_token.startsWith('"') ? `"${rawIn}"` : rawIn;
-      cmd = cmd.replace(io.input_token, target);
-    } else if (isDataset && io.input_kind === 'dataset') {
-      cmd = cmd.replace(io.input_token, rawIn);
+      let bucketVal = rawIn;
+      if (io.input_kind === 'bucket_uri' && io.input_glob_suffix && !/[*?]/.test(rawIn)) {
+        bucketVal = rawIn.replace(/\/+$/, '') + '/**';
+      }
+      const target = io.input_token.startsWith('"') ? `"${bucketVal}"` : shellQuoteIfNeeded(bucketVal);
+      cmd = safeReplace(cmd, io.input_token, target);
+      if (wrap.dataset.script === 'ocr/surya-ocr-bucket.py' && rawIn !== 'hf://buckets/uv-scripts/ocr-demo/pages') {
+        cmd = cmd.replace(/\s+--glob\s+"\*\.jpg"/, '');
+      }
+      replacedInput = true;
+    } else if (isDataset && io.input_kind === 'dataset' && dsCompat) {
+      cmd = safeReplace(cmd, io.input_token, rawIn);
+      replacedInput = true;
+      if (rawIn !== io.input_token) {
+        // Strip demo-specific dataset config when user picks a different dataset (e.g. train-gliner2.py).
+        cmd = cmd.replace(/\s+--dataset-config\s+\S+/, '');
+      }
       const slug = rawIn.split('/')[1].toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 32);
       const scriptStem = (wrap.dataset.script || 'out').split('/').pop().replace(/\.py$/, '');
       if (io.output_token === 'OUTPUT_DATASET') {
-        cmd = cmd.replace(/\bOUTPUT_DATASET\b/, `${user || 'your-username'}/${slug}-${scriptStem}`);
+        cmd = safeReplace(cmd, /\bOUTPUT_DATASET\b/, `${user || 'your-username'}/${slug}-${scriptStem}`);
       }
       if (detectedDs && detectedDs.id === rawIn) {
         if (detectedDs.column && io.column_flag) {
           const flagRe = new RegExp(`(${io.column_flag})\\s+\\S+`);
           if (flagRe.test(cmd)) {
-            cmd = cmd.replace(flagRe, `$1 ${detectedDs.column}`);
-          } else if (detectedDs.column !== 'image' && detectedDs.column !== 'text') {
+            cmd = safeReplace(cmd, flagRe, `${io.column_flag} ${detectedDs.column}`);
+          } else if (detectedDs.column !== io.column_default) {
             cmd += ` ${io.column_flag} ${detectedDs.column}`;
           }
         }
         if (detectedDs.split && detectedDs.split !== 'train' && io.split_flag) {
           const splitRe = new RegExp(`(${io.split_flag})\\s+\\S+`);
           if (splitRe.test(cmd)) {
-            cmd = cmd.replace(splitRe, `$1 ${detectedDs.split}`);
+            cmd = safeReplace(cmd, splitRe, `${io.split_flag} ${detectedDs.split}`);
           } else {
             cmd += ` ${io.split_flag} ${detectedDs.split}`;
           }
@@ -488,18 +524,24 @@ function rewriteCommand(wrap) {
     }
   }
 
+  // Hide the "This command runs on demo..." note once the user replaces the input.
+  const foot = wrap.nextElementSibling;
+  if (foot && foot.classList.contains('recipe-foot')) {
+    foot.hidden = replacedInput && rawIn !== io.input_token;
+  }
+
   // 2. Replace username placeholder.
   if (user) {
     cmd = cmd.replaceAll('your-username', user);
   }
 
-  // 3. Sample cap.
-  if (io.supports_max_samples) {
+  // 3. Sample cap (leave curated defaults untouched unless user explicitly picks 10/100/Full).
+  if (io.supports_max_samples && sampleCap !== 'default') {
     if (sampleCap === 'full') {
       cmd = cmd.replace(/\s+--max-samples\s+\d+/, '');
     } else if (/--max-samples\s+\d+/.test(cmd)) {
-      cmd = cmd.replace(/--max-samples\s+\d+/, `--max-samples ${sampleCap}`);
-    } else {
+      cmd = safeReplace(cmd, /--max-samples\s+\d+/, `--max-samples ${sampleCap}`);
+    } else if (wrap.dataset.kind !== 'train') {
       cmd += ` --max-samples ${sampleCap}`;
     }
   }
@@ -514,7 +556,7 @@ function rewriteCommand(wrap) {
   const jobPrefixFlags = [];
   if (swappedFlavor) {
     if (/--flavor\s+\S+/.test(cmd)) {
-      cmd = cmd.replace(/--flavor\s+\S+/, `--flavor ${swappedFlavor}`);
+      cmd = safeReplace(cmd, /--flavor\s+\S+/, `--flavor ${swappedFlavor}`);
     } else {
       jobPrefixFlags.push(`--flavor ${swappedFlavor}`);
     }
@@ -523,7 +565,7 @@ function rewriteCommand(wrap) {
     jobPrefixFlags.push('--dry-run');
   }
   if (jobPrefixFlags.length) {
-    cmd = cmd.replace(/^(hf jobs (?:uv )?run)/, `$1 ${jobPrefixFlags.join(' ')}`);
+    cmd = cmd.replace(/^(hf jobs (?:uv )?run)/, (_, head) => `${head} ${jobPrefixFlags.join(' ')}`);
   }
 
   pre.textContent = cmd;
@@ -531,11 +573,14 @@ function rewriteCommand(wrap) {
 
 function rewriteAll() {
   for (const wrap of document.querySelectorAll('.cmd-wrap')) rewriteCommand(wrap);
-  // Also update username inside example demo commands.
   const user = cleanUser();
   for (const note of document.querySelectorAll('.recipe-foot')) {
     if (!note.dataset.baseText) note.dataset.baseText = note.textContent;
     note.textContent = user ? note.dataset.baseText.replaceAll('your-username', user) : note.dataset.baseText;
+  }
+  for (const pre of document.querySelectorAll('.examples .cmd pre')) {
+    if (!pre.dataset.base) pre.dataset.base = pre.textContent;
+    pre.textContent = user ? pre.dataset.base.replaceAll('your-username', user) : pre.dataset.base;
   }
 }
 
@@ -543,18 +588,38 @@ function rewriteAll() {
 let inspectTimer = null;
 let inspectSeq = 0;
 function classifyFeatures(features) {
-  let imageCol = null, audioCol = null, videoCol = null, textCol = null;
-  for (const [col, spec] of Object.entries(features || {})) {
-    const t = spec && (spec._type || spec.dtype);
+  const entries = Object.entries(features || {});
+  if (!entries.length) return { modality: null, column: null };
+  let imageCol = null, audioCol = null, videoCol = null, textCol = null, preferredTextCol = null;
+  for (const [col, spec] of entries) {
+    if (!spec || typeof spec !== 'object') continue;
+    const t = spec._type === 'Value' ? spec.dtype : (spec._type || spec.dtype);
     if (t === 'Image' && !imageCol) imageCol = col;
     else if (t === 'Audio' && !audioCol) audioCol = col;
     else if (t === 'Video' && !videoCol) videoCol = col;
-    else if ((t === 'string' || t === 'large_string') && !textCol && !/^(id|url|source|filename)$/i.test(col)) textCol = col;
+    else if ((t === 'string' || t === 'large_string') && !/^(id|url|source|filename)$|(_id|\bid)$/i.test(col)) {
+      if (!textCol) textCol = col;
+      if (!preferredTextCol && /^(text|title|content|prompt|sentence|review|document|body|abstract|question)$/i.test(col)) {
+        preferredTextCol = col;
+      }
+    }
   }
   if (videoCol) return { modality: 'video', column: videoCol };
   if (audioCol) return { modality: 'audio', column: audioCol };
   if (imageCol) return { modality: 'image', column: imageCol };
-  return { modality: 'text', column: textCol };
+  if (preferredTextCol || textCol) return { modality: 'text', column: preferredTextCol || textCol };
+  return { modality: null, column: null };
+}
+
+function unwrapDatasetInfo(rawInfo) {
+  if (!rawInfo || typeof rawInfo !== 'object') return { info: {}, config: null };
+  if (rawInfo.features || rawInfo.splits) return { info: rawInfo, config: rawInfo.config_name || null };
+  for (const [cfg, val] of Object.entries(rawInfo)) {
+    if (val && typeof val === 'object' && (val.features || val.splits)) {
+      return { info: val, config: cfg };
+    }
+  }
+  return { info: {}, config: null };
 }
 
 function scheduleInspect() {
@@ -602,14 +667,15 @@ function scheduleInspect() {
       if (seq !== inspectSeq) return;
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const info = data.dataset_info || {};
+      const { info, config } = unwrapDatasetInfo(data.dataset_info);
       const { modality, column } = classifyFeatures(info.features);
       const splits = info.splits || {};
       const splitName = splits.train ? 'train' : Object.keys(splits)[0] || null;
       const rows = splitName && splits[splitName] ? splits[splitName].num_examples : null;
       detectedDs = { id: raw, modality, column, split: splitName, rows };
       const bits = [
-        `${raw}: ${modality} dataset`,
+        `${raw}: ${modality ? `${modality} dataset` : 'dataset'}`,
+        config && config !== 'default' ? `config ${config}` : null,
         splitName ? `split ${splitName}` : null,
         column ? `column ${column}` : null,
         rows != null ? `${Number(rows).toLocaleString()} rows` : null,
@@ -780,19 +846,42 @@ for (const button of stepButtons) button.addEventListener('click', () => showSte
 showStep(stepButtons[0].dataset.show);
 
 function copyText(text, button, fallbackEl) {
-  const original = button.textContent;
-  const done = () => { button.textContent = 'Copied'; setTimeout(() => { button.textContent = original; }, 1400); };
+  if (!button.dataset.label) button.dataset.label = button.textContent;
+  const original = button.dataset.label;
+  clearTimeout(button._copyTimer);
+  const flash = label => {
+    button.textContent = label;
+    button._copyTimer = setTimeout(() => { button.textContent = original; }, 1400);
+  };
+  const textareaFallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { flash('Copied'); return true; }
+    } catch {}
+    return false;
+  };
   const selectFallback = () => {
+    if (textareaFallback()) return;
     if (fallbackEl) {
       const range = document.createRange();
       range.selectNodeContents(fallbackEl);
       getSelection().removeAllRanges();
       getSelection().addRange(range);
-      button.textContent = 'Selected';
+      flash('Selected');
+    } else {
+      flash('Copy blocked');
     }
   };
-  if (!navigator.clipboard) { selectFallback(); return; }
-  navigator.clipboard.writeText(text).then(done).catch(selectFallback);
+  if (!navigator.clipboard || !navigator.clipboard.writeText) { selectFallback(); return; }
+  navigator.clipboard.writeText(text).then(() => flash('Copied')).catch(selectFallback);
 }
 
 document.getElementById('copy-agent-top').addEventListener('click', event => {

@@ -22,6 +22,7 @@ import shutil
 import sys
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -74,9 +75,9 @@ DATA_TOOL_RECIPES = [
         "command": (
             "hf jobs uv run --flavor t4-small -s HF_TOKEN \\\n"
             f"    {HUB_BASE}/build-atlas/raw/main/atlas-export.py \\\n"
-            "    INPUT_DATASET --space-name your-username/my-atlas"
+            "    INPUT_DATASET --space-name my-atlas"
         ),
-        "input_modality": "text",
+        "input_modality": "any",
     },
     {
         "name": "IIIF static image collection",
@@ -547,7 +548,7 @@ DEMO_INPUTS = {
         ],
     },
 }
-OUTPUT_BUCKET = re.compile(r"hf://buckets/your-username/([\w.-]+)[^\s:]*:/(?:output|out)\b")
+OUTPUT_BUCKET = re.compile(r"hf://buckets/your-username/([\w.-]+)(?:[^\s:]*:/(?:output|out)\b|/[^\s:\"]*)")
 
 
 def apply_demo_input(recipe):
@@ -579,7 +580,7 @@ def apply_demo_input(recipe):
 
 
 def load_verifications():
-    """Load latest smoke-test verification per script from maintenance/verifications.jsonl."""
+    """Load latest smoke-test verification per (script, model_or_None) from maintenance/verifications.jsonl."""
     path = ROOT / "maintenance" / "verifications.jsonl"
     if not path.exists():
         return {}
@@ -595,10 +596,17 @@ def load_verifications():
         script = record.get("script")
         if not script:
             continue
-        prev = latest.get(script)
+        model = record.get("model")
+        if not model:
+            m = re.search(r"--model\s+([A-Za-z0-9][\w.-]*/[\w.+-]+)", record.get("notes") or "")
+            if m:
+                model = m.group(1)
+        key = (script, model)
+        prev = latest.get(key)
         if prev is None or (record.get("date") or "") >= (prev.get("date") or ""):
-            latest[script] = {
+            latest[key] = {
                 "date": record.get("date"),
+                "commit": record.get("commit"),
                 "outcome": record.get("outcome"),
                 "flavor": record.get("flavor"),
                 "image": record.get("image"),
@@ -606,6 +614,16 @@ def load_verifications():
                 "rows": record.get("rows"),
             }
     return latest
+
+
+def lookup_verification(verifications, script, model, is_default=True):
+    """Return verification for a specific (script, model), falling back to script default only for default model."""
+    exact = verifications.get((script, model))
+    if exact is not None:
+        return exact
+    if is_default:
+        return verifications.get((script, None))
+    return None
 
 
 def resolve_ocr_entry(ocr_catalog, filename):
@@ -634,11 +652,15 @@ def infer_modality(task, script, arguments):
 
 def infer_io(task, kind, script, command, arguments, modality_override=None):
     """Compute structured I/O metadata for agents and the client-side live configurator."""
-    arg_names = {a["name"] for a in arguments}
+    arg_by_name = {a["name"]: a for a in arguments}
+    arg_names = set(arg_by_name)
+    pos_args = [a for a in arguments if a.get("positional")]
     column_flag = None
+    column_default = None
     for candidate in ("--column", "--text-column", "--image-column", "--prompt-column"):
         if candidate in arg_names:
             column_flag = candidate
+            column_default = arg_by_name[candidate].get("default")
             break
     split_flag = "--split" if "--split" in arg_names else None
     supports_private = "--private" in arg_names
@@ -650,7 +672,8 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
     input_token = None
     output_token = None
     output_bucket = None
-    mount_spec = None
+    supports_local_dir = False
+    input_glob_suffix = None
 
     if command:
         mount_in = re.search(r"(?:-v|--volume)\s+(hf://buckets/[^\s:]+):(/[^\s:]+)(:ro|:rw)?", command)
@@ -659,12 +682,17 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
 
         if mount_in:
             input_kind = "bucket_mount"
-            mount_spec = mount_in.group(0)
             input_token = mount_in.group(1)
+            # Only read-only input mounts can safely swap in a local folder (which defaults to :ro).
+            supports_local_dir = mount_in.group(3) == ":ro"
         elif uri_in and "-v " + uri_in.group(1) not in command and "--volume " + uri_in.group(1) not in command:
             # Bucket URI passed directly as script argument (e.g. saturate/bucket copy mode).
             input_kind = "bucket_uri"
             input_token = uri_in.group(0)
+            raw_uri = uri_in.group(1)
+            glob_m = re.search(r"(/\*.*)$", raw_uri)
+            if glob_m:
+                input_glob_suffix = glob_m.group(1)
             after_url = re.split(r"https://\S+\.py\s*(?:\\\n\s*)?", command, maxsplit=1)
             if len(after_url) == 2:
                 tokens = [t for t in re.split(r"\s+", after_url[1].replace("\\\n", " ").strip()) if t]
@@ -672,7 +700,7 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
                     output_token = tokens[1]
                     output_kind = "dataset"
         else:
-            # Check --input-dataset <val> or first positional after script URL.
+            # Check --input-dataset <val> or positional arguments after script URL.
             m_flag = re.search(r"--input-dataset\s+(\S+)", command)
             if m_flag:
                 input_kind = "dataset"
@@ -684,7 +712,15 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
                     if tokens and not tokens[0].startswith("-") and tokens[0] not in ("publish", "/input", "/in"):
                         input_kind = "dataset"
                         input_token = tokens[0]
-                        if len(tokens) >= 2 and not tokens[1].startswith("-"):
+                        # Handle 3-positional (dataset, column, output_repo) vs 2-positional (dataset, output_repo).
+                        if (
+                            len(pos_args) >= 3
+                            and "column" in pos_args[1]["name"].lower()
+                            and len(tokens) >= 3
+                            and not tokens[2].startswith("-")
+                        ):
+                            output_token = tokens[2]
+                        elif len(tokens) >= 2 and not tokens[1].startswith("-"):
                             output_token = tokens[1]
 
         if mount_out:
@@ -712,11 +748,13 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
         "output_kind": output_kind,
         "input_modality": input_modality,
         "column_flag": column_flag,
+        "column_default": column_default,
         "split_flag": split_flag,
         "supports_private": supports_private,
         "supports_max_samples": supports_max_samples,
-        "supports_local_dir": input_kind == "bucket_mount",
+        "supports_local_dir": supports_local_dir,
         "input_token": input_token,
+        "input_glob_suffix": input_glob_suffix,
         "output_token": output_token,
         "output_bucket": output_bucket,
     }
@@ -789,6 +827,11 @@ def load_recipes():
             is_hub_model = all(m not in NOT_HUB_MODELS and MODEL_ID.match(m) for m in models)
             declared = is_hub_model and is_tested and not is_training and support != "experimental" and script not in NOT_DECLARED
             image = jobs_header.get("image")
+            flavor = jobs_header.get("flavor")
+            if not flavor and command:
+                m_fl = re.search(r"--flavor\s+(\S+)", command)
+                if m_fl:
+                    flavor = m_fl.group(1)
             recipe_task = TRAINING_TASK if is_training else task
             kind = "train" if is_training else "run"
             recipe = {
@@ -802,7 +845,7 @@ def load_recipes():
                 "hub_model": is_hub_model,
                 "support": support,
                 "source": source,
-                "flavor": jobs_header.get("flavor"),
+                "flavor": flavor,
                 "timeout": jobs_header.get("timeout"),
                 "image": image,
                 "fast_image": bool(image and image.startswith("cr.hf.co/")),
@@ -812,7 +855,7 @@ def load_recipes():
                 "declared": declared,
                 "demo_input": None,
                 "args": arguments,
-                "verification": verifications.get(script),
+                "verification": lookup_verification(verifications, script, models[0], is_default=True),
                 **{k: v for k, v in ocr_meta.items() if v is not None},
             }
             recipe["demo_note"] = apply_demo_input(recipe)
@@ -829,6 +872,7 @@ def load_recipes():
                     "models": [tested_model],
                     "hub_model": tested_model not in NOT_HUB_MODELS and bool(MODEL_ID.match(tested_model)),
                     "command": variant_cmd,
+                    "verification": lookup_verification(verifications, script, tested_model, is_default=False),
                     "io": infer_io(recipe_task, kind, script, variant_cmd, arguments),
                 }
                 recipes.append(variant)
@@ -842,6 +886,7 @@ def load_recipes():
                     "models": [variant_model],
                     "hub_model": variant_model not in NOT_HUB_MODELS and bool(MODEL_ID.match(variant_model)),
                     "command": variant_cmd,
+                    "verification": lookup_verification(verifications, script, variant_model, is_default=False),
                     "io": infer_io(recipe_task, kind, script, variant_cmd, arguments),
                 }
                 recipes.append(variant)
@@ -862,7 +907,7 @@ def load_recipes():
             arguments = []
             summary = DATA_TOOLS.get(folder, "")
         jobs_header = read_header(text)
-        command = normalize_placeholders(tool["command"])
+        command = add_sample_limit(normalize_placeholders(tool["command"]), arguments)
         recipes.append({
             "kind": "tool",
             "task": DATA_TOOLS_TASK,
@@ -885,7 +930,7 @@ def load_recipes():
             "demo_input": None,
             "demo_note": None,
             "args": arguments,
-            "verification": verifications.get(script),
+            "verification": lookup_verification(verifications, script, None, is_default=True),
             "io": infer_io(
                 DATA_TOOLS_TASK, "tool", script, command, arguments,
                 modality_override=tool.get("input_modality"),
@@ -1013,7 +1058,7 @@ def recipe_html(recipe, model_label):
         body = (
             f'<div class="cmd-wrap" data-io="{io_json}" data-model="{html.escape(model_label)}" '
             f'data-script="{html.escape(recipe["script"])}" data-url="{html.escape(recipe["url"])}" '
-            f'data-flavor="{html.escape(recipe["flavor"] or "")}">'
+            f'data-flavor="{html.escape(recipe["flavor"] or "")}" data-kind="{html.escape(recipe["kind"])}">'
             f'<div class="cmd-bar">'
             f'<span class="cmd-meta">{" · ".join(meta_parts)} · <a href="https://huggingface.co/datasets/{html.escape(recipe["repo"])}">{html.escape(recipe["repo"])}</a></span>'
             f'<span class="cmd-actions">{swap_slot}'
@@ -1080,21 +1125,22 @@ def model_row_html(task, model, recipes, hub, extra):
     modalities = sorted({(r.get("io") or {}).get("input_modality", "any") for r in ranked})
     modality_attr = ",".join(modalities)
 
+    encoded_model = urllib.parse.quote(model, safe="/")
     if hub_model:
         link_html = (
             f'<p class="model-link small muted"><a href="https://huggingface.co/{html.escape(model)}">Open the model page</a>'
-            f' · <a href="{SPACE_URL}?model={html.escape(model)}">Link to this model</a></p>'
+            f' · <a href="{SPACE_URL}?model={html.escape(encoded_model)}">Link to this model</a></p>'
         )
     elif model in EXTERNAL_MODEL_LINKS:
         ext_label, ext_url = EXTERNAL_MODEL_LINKS[model]
         link_html = (
             f'<p class="model-link small muted"><a href="{html.escape(ext_url)}">{html.escape(ext_label)}</a>'
-            f' · <a href="{SPACE_URL}?model={html.escape(model)}">Link to this recipe</a></p>'
+            f' · <a href="{SPACE_URL}?model={html.escape(encoded_model)}">Link to this recipe</a></p>'
         )
     else:
         link_html = (
             f'<p class="model-link small muted"><a href="https://huggingface.co/datasets/{html.escape(best["repo"])}">Open {html.escape(best["repo"])}</a>'
-            f' · <a href="{SPACE_URL}?model={html.escape(model)}">Link to this tool</a></p>'
+            f' · <a href="{SPACE_URL}?model={html.escape(encoded_model)}">Link to this tool</a></p>'
         )
 
     others = ranked[1:]
