@@ -30,6 +30,16 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = ROOT / "run-on-jobs"
 HUB_BASE = "https://huggingface.co/datasets/uv-scripts"
 SPACE_URL = "https://huggingface.co/spaces/uv-scripts/run-on-jobs"
+STATIC_SPACE_URL = "https://uv-scripts-run-on-jobs.static.hf.space"
+SPACE_TAGS = [
+    "hf-jobs",
+    "uv-scripts",
+    "ocr",
+    "transcription",
+    "embeddings",
+    "fine-tuning",
+    "batch-inference",
+]
 
 TASKS = {
     "ocr": "OCR",
@@ -1081,11 +1091,17 @@ def _format_model_name(model, hub_model):
     return f'<strong>{html.escape(model)}</strong>'
 
 
+def is_verified_pass(recipe):
+    ver = recipe.get("verification")
+    return bool(ver and ver.get("outcome") == "pass" and ver.get("date"))
+
+
 def model_row_html(task, model, recipes, hub, extra):
     ranked = sorted(recipes, key=rank)
     best = ranked[0]
     info = hub.get(model, {})
     hub_model = best.get("hub_model", True)
+    verified = any(is_verified_pass(r) for r in ranked)
 
     meta_bits = []
     size = size_label(info.get("parameters"))
@@ -1095,8 +1111,7 @@ def model_row_html(task, model, recipes, hub, extra):
         meta_bits.append(ROW_STATUS["flags-needed"])
     elif best.get("flavor") == "cpu-upgrade" or best.get("flavor") == "cpu-basic":
         meta_bits.append("CPU")
-    ver = best.get("verification")
-    if ver and ver.get("outcome") == "pass" and ver.get("date"):
+    if verified:
         meta_bits.append("✓")
     row_status = " · ".join(meta_bits)
     row_class = "warn" if best["source"] == "flags-needed" else "muted"
@@ -1158,6 +1173,7 @@ def model_row_html(task, model, recipes, hub, extra):
     return (
         f'<li data-task="{html.escape(task)}" data-model="{html.escape(model.lower())}" '
         f'data-modality="{html.escape(modality_attr)}" data-text="{html.escape(search_text)}"'
+        + (' data-verified="1"' if verified else "")
         + (' data-extra="1"' if extra else "")
         + '><details>'
         f'<summary><span class="name">{_format_model_name(model, hub_model)}</span>'
@@ -1185,6 +1201,38 @@ def quick_picks_html(task, present_models):
     return f'<p class="qpicks small muted" data-qpicks="{html.escape(task)}">Quick picks: {links}</p>'
 
 
+def render_jsonld(entries):
+    items = []
+    seen = set()
+    for task in TASK_ORDER:
+        models = sorted((model for entry_task, model in entries if entry_task == task), key=str.lower)
+        for model in models:
+            if model in seen:
+                continue
+            seen.add(model)
+            encoded = urllib.parse.quote(model, safe="/")
+            items.append({
+                "@type": "ListItem",
+                "position": len(items) + 1,
+                "name": f"{model} ({task})",
+                "url": f"{SPACE_URL}?model={encoded}",
+            })
+    payload = {
+        "@context": "https://schema.org",
+        "@type": "WebSite",
+        "name": "Run on Jobs",
+        "url": f"{STATIC_SPACE_URL}/",
+        "description": "Batch-run open Hugging Face models over your own data on HF Jobs with one hf jobs uv run command.",
+        "mainEntity": {
+            "@type": "ItemList",
+            "numberOfItems": len(items),
+            "itemListElement": items,
+        },
+    }
+    raw = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    return f'<script type="application/ld+json">{raw}</script>'
+
+
 def render_index(recipes, hub):
     template = (ROOT / "tools" / "run-on-jobs-template.html").read_text()
     entries = {}
@@ -1194,6 +1242,7 @@ def render_index(recipes, hub):
 
     groups = []
     used_tasks = []
+    verified_rows = 0
     for task in TASK_ORDER:
         models = sorted((model for entry_task, model in entries if entry_task == task), key=str.lower)
         # Newest first. The sort is stable, so models with the same date (or no date) stay alphabetical.
@@ -1201,6 +1250,9 @@ def render_index(recipes, hub):
         if not models:
             continue
         used_tasks.append((task, len(models)))
+        verified_rows += sum(
+            1 for model in models if any(is_verified_pass(r) for r in entries[(task, model)])
+        )
         rows = "".join(
             model_row_html(task, model, entries[(task, model)], hub, extra=index >= ROWS_SHOWN)
             for index, model in enumerate(models)
@@ -1213,15 +1265,30 @@ def render_index(recipes, hub):
             f'<h2>{html.escape(task)}</h2>{qp}<ul class="models">{rows}</ul>{more}</section>'
         )
 
-    filters = '<button data-task="All" aria-pressed="true">All</button>' + "".join(
-        f'<button data-task="{html.escape(task)}" aria-pressed="false">{html.escape(task)} <span class="count">{count}</span></button>'
-        for task, count in used_tasks
+    filters = (
+        '<button type="button" data-task="All" aria-pressed="true">All</button>'
+        + "".join(
+            f'<button type="button" data-task="{html.escape(task)}" aria-pressed="false">{html.escape(task)} <span class="count">{count}</span></button>'
+            for task, count in used_tasks
+        )
+        + f'<button type="button" id="filter-verified" class="filter-chip" aria-pressed="false" '
+        f'title="Show only models with a passing HF Jobs smoke-test receipt">✓ Verified <span class="count">{verified_rows}</span></button>'
     )
-    return template.replace("{{FILTERS}}", filters).replace("{{GROUPS}}", "".join(groups))
+    return (
+        template.replace("{{JSONLD}}", render_jsonld(entries))
+        .replace("{{FILTERS}}", filters)
+        .replace("{{GROUPS}}", "".join(groups))
+    )
+
+
+def declared_datasets(recipes):
+    return sorted({r["repo"] for r in recipes} | {"uv-scripts/ocr-demo"}, key=str.lower)
 
 
 def render_readme(recipes):
     model_lines = "\n".join(f"  - {model}" for model in declared_models(recipes))
+    dataset_lines = "\n".join(f"  - {ds}" for ds in declared_datasets(recipes))
+    tag_lines = "\n".join(f"  - {tag}" for tag in SPACE_TAGS)
     return f"""---
 title: Run on Jobs
 emoji: ⚡
@@ -1230,6 +1297,10 @@ colorTo: yellow
 sdk: static
 pinned: false
 short_description: Batch-run this model on your own data with HF Jobs
+tags:
+{tag_lines}
+datasets:
+{dataset_lines}
 models:
 {model_lines}
 ---
@@ -1238,7 +1309,15 @@ models:
 
 A catalogue of [uv-scripts](https://huggingface.co/uv-scripts) recipes: one command runs a model over your own data on [Hugging Face Jobs](https://huggingface.co/docs/hub/jobs).
 
-This Space is generated from [davanstrien/uv-scripts](https://github.com/davanstrien/uv-scripts). To change it, edit the recipes or `tools/build-catalog.py` there. Agents should read [AGENTS.md](./AGENTS.md) or [llms.txt](./llms.txt).
+## Direct URLs
+
+- **Interactive site (direct, no iframe):** {STATIC_SPACE_URL}/
+- **LLM index (`llms.txt`):** [{STATIC_SPACE_URL}/llms.txt]({STATIC_SPACE_URL}/llms.txt) · [Hub raw]({SPACE_URL}/raw/main/llms.txt)
+- **Agent instructions (`AGENTS.md`):** [{STATIC_SPACE_URL}/AGENTS.md]({STATIC_SPACE_URL}/AGENTS.md) · [Hub raw]({SPACE_URL}/raw/main/AGENTS.md)
+- **Recipe catalog JSON (`recipes.json`):** [{STATIC_SPACE_URL}/recipes.json]({STATIC_SPACE_URL}/recipes.json) · [Hub raw]({SPACE_URL}/raw/main/recipes.json)
+- **Sitemap (`sitemap.xml`):** [{STATIC_SPACE_URL}/sitemap.xml]({STATIC_SPACE_URL}/sitemap.xml)
+
+This Space is generated from [davanstrien/uv-scripts](https://github.com/davanstrien/uv-scripts). To change it, edit the recipes or `tools/build-catalog.py` there.
 """
 
 
@@ -1302,15 +1381,45 @@ def render_llms_txt(recipes):
 
 ## Agent entry points
 
-- [Agent instructions]({SPACE_URL}/raw/main/AGENTS.md): Setup, CLI v2.6.0 flags (`hf jobs hardware`, `--scheduling-timeout`, `hf billing credits`, local-dir mounts), and verification steps.
-- [Machine-readable recipe manifest]({SPACE_URL}/raw/main/recipes.json): Every recipe's `command`, parsed `args` schema, `[tool.hf-jobs]` `jobs_config`, `io` contract, `verification` receipts, and `model_created` dates.
-- [Interactive Space]({SPACE_URL}): Deep-link any model with `?model=<org>/<name>`.
+- [Agent instructions]({STATIC_SPACE_URL}/AGENTS.md) ([Hub raw]({SPACE_URL}/raw/main/AGENTS.md)): Setup, CLI v2.6.0 flags (`hf jobs hardware`, `--scheduling-timeout`, `hf billing credits`, local-dir mounts), and verification steps.
+- [Machine-readable recipe manifest]({STATIC_SPACE_URL}/recipes.json) ([Hub raw]({SPACE_URL}/raw/main/recipes.json)): Every recipe's `command`, parsed `args` schema, `[tool.hf-jobs]` `jobs_config`, `io` contract, `verification` receipts, and `model_created` dates.
+- [Interactive Space]({SPACE_URL}) ([direct]({STATIC_SPACE_URL}/)): Deep-link any model with `?model=<org>/<name>`.
+- [Sitemap]({STATIC_SPACE_URL}/sitemap.xml): Canonical static URLs for this Space.
 
 ## Source repositories
 
 - [davanstrien/uv-scripts](https://github.com/davanstrien/uv-scripts): Authoritative recipe source and `tools/build-catalog.py`.
 - [uv-scripts organization on Hugging Face](https://huggingface.co/uv-scripts): Synced per-task script repos and prebuilt `cr.hf.co/uv-scripts/*` container images.
 """
+
+
+def render_sitemap(recipes):
+    latest_date = max(
+        (
+            ver["date"]
+            for recipe in recipes
+            for ver in [recipe.get("verification") or {}]
+            if ver.get("outcome") == "pass" and ver.get("date")
+        ),
+        default=None,
+    )
+
+    urls = [
+        f"{STATIC_SPACE_URL}/",
+        f"{STATIC_SPACE_URL}/llms.txt",
+        f"{STATIC_SPACE_URL}/AGENTS.md",
+        f"{STATIC_SPACE_URL}/recipes.json",
+    ]
+
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for loc in urls:
+        lines.append("  <url>")
+        lines.append(f"    <loc>{html.escape(loc)}</loc>")
+        if latest_date:
+            lines.append(f"    <lastmod>{html.escape(latest_date)}</lastmod>")
+        lines.append("  </url>")
+    lines.append("</urlset>")
+    return "\n".join(lines) + "\n"
 
 
 def generate(recipes, hub):
@@ -1334,6 +1443,7 @@ def generate(recipes, hub):
         "README.md": render_readme(recipes),
         "AGENTS.md": render_agents(),
         "llms.txt": render_llms_txt(recipes),
+        "sitemap.xml": render_sitemap(recipes),
         "recipes.json": json.dumps(catalog, indent=1, ensure_ascii=False) + "\n",
     }
 

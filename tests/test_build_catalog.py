@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -155,10 +156,12 @@ def test_deep_links_are_url_encoded():
 def test_agent_manifest_schema_and_generated_files():
     recipes = bc.load_recipes()
     out = bc.generate(recipes, {})
-    assert set(out.keys()) == {"index.html", "README.md", "AGENTS.md", "llms.txt", "recipes.json"}
+    assert set(out.keys()) == {"index.html", "README.md", "AGENTS.md", "llms.txt", "sitemap.xml", "recipes.json"}
     assert "hf billing credits" in out["AGENTS.md"]
     assert "--scheduling-timeout" in out["AGENTS.md"]
     assert "recipes.json" in out["llms.txt"]
+    assert bc.STATIC_SPACE_URL in out["llms.txt"]
+    assert "sitemap.xml" in out["llms.txt"]
 
     manifest = json.loads(out["recipes.json"])
     assert manifest["schema_version"] == 2
@@ -171,6 +174,51 @@ def test_agent_manifest_schema_and_generated_files():
     fast_imgs = [r for r in manifest["recipes"] if r.get("fast_image")]
     assert any(r["script"] == "ocr/pp-ocrv6.py" for r in fast_imgs)
     assert any(r["script"] == "ocr/paddleocr-vl-1.8.py" for r in fast_imgs)
+
+
+def test_discoverability_and_verified_filter():
+    recipes = bc.load_recipes()
+    out = bc.generate(recipes, {})
+
+    # README frontmatter declares tags, datasets, models, and direct static URLs.
+    readme = out["README.md"]
+    assert "\ntags:\n  - hf-jobs\n" in readme
+    assert "\ndatasets:\n" in readme
+    assert "  - uv-scripts/ocr\n" in readme
+    assert "  - uv-scripts/ocr-demo\n" in readme
+    assert f"{bc.STATIC_SPACE_URL}/llms.txt" in readme
+    assert f"{bc.STATIC_SPACE_URL}/recipes.json" in readme
+
+    # index.html has canonical/describedby/JSON-LD, verified filter matching data-verified rows, ⌘K badge, and footer link.
+    page = out["index.html"]
+    assert f'<link rel="canonical" href="{bc.STATIC_SPACE_URL}/">' in page
+    assert '<link rel="describedby" type="text/markdown" href="llms.txt">' in page
+    assert 'id="q-kbd"' in page
+    assert "issues/new?title=Recipe+request" in page
+    assert 'href="sitemap.xml"' in page
+
+    ld_match = re.search(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)
+    assert ld_match, "Missing JSON-LD script in index.html"
+    ld = json.loads(ld_match.group(1))
+    assert ld["@type"] == "WebSite"
+    assert ld["mainEntity"]["@type"] == "ItemList"
+    assert ld["mainEntity"]["numberOfItems"] == len(ld["mainEntity"]["itemListElement"]) >= 60
+
+    verified_rows = len(re.findall(r'data-verified="1"', page))
+    chip_match = re.search(r'id="filter-verified"[^>]*>✓ Verified <span class="count">(\d+)</span>', page)
+    assert chip_match, "Missing verified filter chip"
+    assert int(chip_match.group(1)) == verified_rows > 0
+
+    # sitemap.xml is valid XML listing only canonical static resources (no query-param duplicates).
+    root = ET.fromstring(out["sitemap.xml"])
+    ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    locs = [el.text for el in root.findall("s:url/s:loc", ns)]
+    assert locs == [
+        f"{bc.STATIC_SPACE_URL}/",
+        f"{bc.STATIC_SPACE_URL}/llms.txt",
+        f"{bc.STATIC_SPACE_URL}/AGENTS.md",
+        f"{bc.STATIC_SPACE_URL}/recipes.json",
+    ]
 
 
 if __name__ == "__main__":
