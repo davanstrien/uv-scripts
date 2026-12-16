@@ -237,12 +237,16 @@ def start_local_server(server: str) -> subprocess.Popen:
         sys.exit(1)
     env = {**os.environ}
     env.pop("VIRTUAL_ENV", None)
-    # Strip the driver script's ephemeral uv venv bin and put sgl-omni's venv first.
-    own_bin = os.path.realpath(os.path.join(sys.prefix, "bin"))
+    # Strip the driver script's ephemeral venv bin and put sgl-omni's venv first.
+    own_bin = (
+        os.path.realpath(os.path.join(sys.prefix, "bin"))
+        if sys.prefix != sys.base_prefix
+        else None
+    )
     path_parts = [
         p
         for p in env.get("PATH", "").split(os.pathsep)
-        if p and os.path.realpath(p) != own_bin
+        if p and (own_bin is None or os.path.realpath(p) != own_bin)
     ]
     env["PATH"] = os.pathsep.join([str(sgl_omni.parent), *path_parts])
     cmd = [
