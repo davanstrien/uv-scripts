@@ -5,7 +5,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:cohere-asr-v2"
+# image = "cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2"
 # flavor = "a10g-small"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
@@ -36,8 +36,10 @@ What this buys over the transformers recipe:
     `CohereLabs/cohere-transcribe-2.0-nano-vllm` (450M, `--model nano`).
 
 Trade-offs vs `cohere-transcribe-2.py`:
-  - Uses the ~10.5 GB `vllm/vllm-openai:cohere-asr-v2` container (~7-8 min cold
-    image pull + ~70 s server boot), so it shines on larger batches.
+  - Uses the ~10.5 GB `cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2`
+    mirror of `vllm/vllm-openai:cohere-asr-v2` (~1.5–2 min cold pull on
+    `a10g-small` + ~70 s server boot; see `images/cohere-transcribe-2-vllm/`),
+    so it shines on larger batches.
   - Word timestamps come from the 80 ms CTC head (use `cohere-transcribe-2.py`
     if you need 10 ms boundary precision or standalone forced alignment).
   - Each in-flight file is held in memory (`--concurrency` + `--prefetch`):
@@ -95,7 +97,8 @@ MODEL_ALIASES = {
     "coherelabs/cohere-transcribe-2.0-nano": "CohereLabs/cohere-transcribe-2.0-nano-vllm",
 }
 
-# Serving starting values for Cohere Transcribe 2.0 on vllm/vllm-openai:cohere-asr-v2.
+# Serving starting values for Cohere Transcribe 2.0 on cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2
+# (mirror of vllm/vllm-openai:cohere-asr-v2).
 # Provenance:
 # - env: verbatim from the CohereLabs/cohere-transcribe-2.0-vllm model card
 #   (VLLM_USE_V2_MODEL_RUNNER=1 + long-audio decode limits up to 4000 s).
@@ -105,7 +108,7 @@ MODEL_ALIASES = {
 SERVING = {
     "model": "CohereLabs/cohere-transcribe-2.0-vllm",
     "served_name": "cohere",
-    "image": "vllm/vllm-openai:cohere-asr-v2",
+    "image": "cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2",
     "serve_args": ["--trust-remote-code"],
     "env": {
         "VLLM_USE_V2_MODEL_RUNNER": "1",

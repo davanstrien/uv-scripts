@@ -10,7 +10,7 @@ Tiered: 8 of 64 recipes with a header.
 | `classification/train-timm.py` | active | default | latest | 2026-11-19 | [pass](https://huggingface.co/jobs/davanstrien/6afecf7a545f95df1c07363e) |
 | `ocr/falcon-ocr-1.5.py` | active | default | latest | 2026-11-18 | [pass](https://huggingface.co/jobs/davanstrien/6afdde06e41aae15936ca99f) |
 | `ocr/tesseract-ocr.py` | active | `cr.hf.co/uv-scripts/tesseract:5-bookworm` | latest | 2026-12-16 | [pass](https://huggingface.co/jobs/davanstrien/6b22b76192075b011530fab1) |
-| `transcription/cohere-transcribe-2-saturate.py` | active | `vllm/vllm-openai:cohere-asr-v2` | latest | 2026-12-08 | [pass](https://huggingface.co/jobs/davanstrien/6b17efa66c859043114ff75f) |
+| `transcription/cohere-transcribe-2-saturate.py` | active | `cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2` | latest | 2026-12-16 | [pass](https://huggingface.co/jobs/davanstrien/6b22b5613772af0d27bd90a2) |
 | `transcription/cohere-transcribe-2.py` | active | default | latest | 2026-12-08 | [pass](https://huggingface.co/jobs/davanstrien/6b17ecd0a6a3f2fb2a44fd5d) |
 | `transcription/rumble-transcribe.py` | active | `vllm/vllm-openai:v0.32.0` | latest | 2026-11-18 | [pass](https://huggingface.co/jobs/davanstrien/6afde071e41aae15936cacce) |
 | `ocr/falcon-ocr.py` | frozen (→ falcon-ocr-1.5.py) | `ghcr.io/astral-sh/uv@85d4cb1afa76` | as of 2026-11-18 | 2026-11-18 | [pass](https://huggingface.co/jobs/davanstrien/6afddf1c545f95df1c066eda) |

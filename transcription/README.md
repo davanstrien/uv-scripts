@@ -89,7 +89,7 @@ hf jobs uv run \
 | You need | Script | Trade-off |
 |---|---|---|
 | Punctuated text + 10 ms word timestamps / SRT in 14 languages (2B or 450M Nano, ungated Apache 2.0) | `cohere-transcribe-2.py` | No diarization; pinned `transformers` main until release |
-| High-throughput resumable Cohere 2.0 transcription to Parquet (+ 80 ms word timestamps) | `cohere-transcribe-2-saturate.py` | ~7–8 min cold vLLM image pull + ~70 s boot; shines on larger batches |
+| High-throughput resumable Cohere 2.0 transcription to Parquet (+ 80 ms word timestamps) | `cohere-transcribe-2-saturate.py` | ~1.5–2 min cold `cr.hf.co` vLLM image pull + ~70 s boot; shines on larger batches |
 | Legacy Cohere Transcribe v1 (`03-2026`, 14 languages) | `cohere-transcribe.py` | Superseded by `cohere-transcribe-2.py`; gated |
 | A lot of English audio, as fast as possible | `granite-turboctc-transcribe.py` | Lowercase, no punctuation |
 | A language Cohere doesn't cover (102 FLEURS languages) | `buzzasr-transcribe.py` | One model per language; mostly lowercase, no punctuation |
