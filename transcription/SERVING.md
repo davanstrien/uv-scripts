@@ -6,7 +6,7 @@ Three models can run as a server in a Job with an [exposed port](https://hugging
 
 ## Cohere Transcribe 2.0 on vLLM
 
-Serve either `CohereLabs/cohere-transcribe-2.0-vllm` (2B) or `CohereLabs/cohere-transcribe-2.0-nano-vllm` (450M) using vLLM's prebuilt `cohere-asr-v2` image:
+Serve either `CohereLabs/cohere-transcribe-2.0-vllm` (2B) or `CohereLabs/cohere-transcribe-2.0-nano-vllm` (450M) using the [`cr.hf.co`](https://huggingface.co/containers/uv-scripts/cohere-transcribe-2-vllm) mirror of vLLM's `cohere-asr-v2` image:
 
 ```bash
 # Serve on an A10G (logs https://<job_id>--8000.hf.jobs once ready, ~70 s after image pull)
@@ -16,7 +16,7 @@ hf jobs run --detach --expose 8000 --flavor a10g-small -s HF_TOKEN --timeout 2h 
     -e VLLM_MAX_AUDIO_DECODE_DURATION_S=4000 \
     -e VLLM_MAX_AUDIO_CLIP_FILESIZE_MB=700 \
     -e VLLM_MAX_AUDIO_DECODE_BYTES=536870912 \
-    vllm/vllm-openai:cohere-asr-v2 -- \
+    cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2 -- \
     vllm serve CohereLabs/cohere-transcribe-2.0-vllm --served-model-name cohere \
     --trust-remote-code --gpu-memory-utilization 0.85 --host 0.0.0.0 --port 8000
 ```
