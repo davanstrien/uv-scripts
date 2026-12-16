@@ -9,8 +9,12 @@
 # ]
 #
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/tesseract:5-bookworm"
 # flavor = "cpu-upgrade"
 # secrets = ["HF_TOKEN"]
+#
+# [tool.uv-scripts]
+# maintenance = "active"
 # ///
 """
 Plain-text OCR with **Tesseract** — the classical CPU OCR engine, as a baseline.
@@ -24,13 +28,14 @@ markdown — Tesseract has no notion of tables/formulas/layout-as-markdown.
 CPU-ONLY: this recipe deliberately does not require a GPU. Run it on a
 `cpu-basic` / `cpu-upgrade` flavor. `--num-workers` fans OCR out across cores.
 
-SYSTEM DEPENDENCY: the `tesseract` binary is NOT in the default Jobs image. On
-startup this script installs it via apt (`tesseract-ocr`; Jobs containers run as
-root). For non-English languages it also tries to install the matching
-`tesseract-ocr-<lang>` data pack. If your Jobs image blocks apt, bake Tesseract
-into a custom `--image` instead.
+SYSTEM DEPENDENCY: on HF Jobs, the `[tool.hf-jobs]` header picks
+`cr.hf.co/uv-scripts/tesseract:5-bookworm` (Tesseract 5 + `eng`, `deu`, `fra`,
+`ita`, `lat`, `nld`, `osd`, `por`, `spa` preinstalled), so default runs skip
+`apt-get` completely. If run on a bare image or with an unbundled `--lang`
+code, the script falls back to installing `tesseract-ocr` /
+`tesseract-ocr-<lang>` via apt (Jobs containers run as root).
 
-HF Jobs (CPU — no GPU needed). The script header sets the flavor
+HF Jobs (CPU — no GPU needed). The script header sets the image, flavor
 (`cpu-upgrade`) and the HF_TOKEN secret; this needs `hf` CLI 1.32+:
 
     hf jobs uv run \\
@@ -40,11 +45,12 @@ HF Jobs (CPU — no GPU needed). The script header sets the flavor
 
 Language packs (apt codes are 3-letter ISO 639-2, same as Tesseract's `--lang`):
 
-    --lang eng            English (default; ships with the base package)
-    --lang fra            French   (installs tesseract-ocr-fra)
+    --lang eng            English (default; preinstalled in the container image)
+    --lang fra            French   (preinstalled; other codes fall back to apt)
     --lang eng+fra        multiple languages, '+'-joined
 
 Engine: Tesseract OCR (https://github.com/tesseract-ocr/tesseract), Apache-2.0.
+Image: https://huggingface.co/containers/uv-scripts/tesseract (Dockerfile in images/tesseract/)
 """
 
 import argparse
@@ -84,9 +90,10 @@ OCR_ERROR = "[OCR ERROR]"
 def ensure_tesseract_installed(lang: str) -> None:
     """Install the `tesseract` binary (and language data) if it's missing.
 
-    The default Jobs image has no `tesseract`. Containers run as root, so apt
-    works. The base `tesseract-ocr` package ships English; other languages need
-    their own `tesseract-ocr-<code>` data pack. Base install is fatal on
+    The `[tool.hf-jobs]` image (`cr.hf.co/uv-scripts/tesseract`) preinstalls
+    `tesseract-ocr` and common European language packs, so default Jobs runs
+    are a no-op here. On bare images or for extra `--lang` packs, Jobs
+    containers run as root so apt fallback works. Base install is fatal on
     failure (nothing to OCR with); language-pack installs are best-effort (a
     missing pack surfaces as a clear Tesseract error at OCR time anyway).
     """

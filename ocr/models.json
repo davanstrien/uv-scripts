@@ -26,7 +26,9 @@
       "notes": "Broadest named coverage; script models (Latin, Cyrillic, Devanagari, ...) cover languages without a dedicated pack. Legacy baseline quality."
     },
     "support": "core",
+    "image": "cr.hf.co/uv-scripts/tesseract:5-bookworm",
     "jobs": {
+      "image": "cr.hf.co/uv-scripts/tesseract:5-bookworm",
       "flavor": "cpu-upgrade",
       "secrets": [
         "HF_TOKEN"
