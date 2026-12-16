@@ -72,12 +72,14 @@ hf jobs run --detach --expose 8000 --flavor l4x1 -s HF_TOKEN --timeout 2h \
 
 Parse the response `text` into segments with `parse_transcript` from the model's [GitHub package](https://github.com/OpenMOSS/MOSS-Transcribe-Diarize).
 
-**sglang-omni** (upstream's recommended production server; adds `response_format=verbose_json` with parsed speaker segments). Its prebuilt image predates this model, so install it at job start over a current [sglang nightly image](https://hub.docker.com/r/lmsysorg/sglang/tags) — the tag below is the tested pin; newer nightlies should also work. The clone + fresh-venv sequence is [upstream's documented install](https://github.com/sgl-project/sglang-omni/blob/main/docs/get_started/installation.md) and adds under a minute:
+**sglang-omni** (upstream's recommended production server; adds `response_format=verbose_json` with parsed speaker segments). The prebuilt [`cr.hf.co/uv-scripts/sglang-omni:61a23967`](https://huggingface.co/containers/uv-scripts/sglang-omni) image (`images/sglang-omni/`) bakes `sgl-omni` into `/opt/sglang-omni-venv`, so no runtime `git clone` or `uv pip install` is needed:
 
 ```bash
 hf jobs run --detach --expose 8000 --flavor l4x1 -s HF_TOKEN --timeout 2h \
-    lmsysorg/sglang:nightly-dev-cu13-20260709-074bb928 -- \
-    bash -c "pip install -q uv 2>/dev/null; git clone --depth 1 https://github.com/sgl-project/sglang-omni.git && cd sglang-omni && uv venv .venv -p 3.12 && . .venv/bin/activate && uv pip install . && sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize --host 0.0.0.0 --port 8000 --max-running-requests 16 --mem-fraction-static 0.80"
+    cr.hf.co/uv-scripts/sglang-omni:61a23967 -- \
+    /opt/sglang-omni-venv/bin/sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize \
+    --host 0.0.0.0 --port 8000 --asr.engine.max_running_requests 16 \
+    --asr.engine.cuda_graph_max_bs 16 --mem-fraction-static 0.80
 ```
 
 Query either server the same way (`response_format=verbose_json` on sglang-omni only; raise `max_new_tokens`, e.g. `65536`, for long recordings). **Caution — long audio on the serve path**: sglang-omni silently truncates input past ~62 minutes (observed deterministically at ~62.5 min on the same tape that transcribes fully via the transformers recipe, regardless of `max_new_tokens`). Split longer recordings before posting — `moss-transcribe-diarize-server.py` does this automatically:
@@ -95,4 +97,4 @@ The job — and its billing — stops at `--timeout` or `hf jobs cancel <job_id>
 
 ## sglang-omni install
 
-the `lmsysorg/sglang-omni:dev` image predates this model — don't use it. Install from git over a current `lmsysorg/sglang` nightly image as shown above, and follow the clone + fresh-venv sequence exactly: installing outside the repo skips its `[tool.uv]` dependency overrides and fails on a protobuf conflict. Once they publish a fresh image, `sgl-omni serve` alone will do.
+`lmsysorg/sglang-omni:dev` predates MOSS-Transcribe-Diarize and Nemotron 3.5 Transcribe — use `cr.hf.co/uv-scripts/sglang-omni:61a23967` (`images/sglang-omni/`), which preinstalls commit `61a23967` into `/opt/sglang-omni-venv`. If building from a source checkout manually, follow the clone + fresh-venv sequence so `[tool.uv]` dependency overrides apply.

@@ -63,7 +63,7 @@ hf jobs uv run --flavor l4x1 -s HF_TOKEN --timeout 30m \
 
 **Harder audio.** Mount `/apollo11` instead of `/podcast`: two clips of 1969 mission tapes with radio noise and crosstalk. The [demo Bucket's README](https://huggingface.co/buckets/uv-scripts/transcription-demo) gives the sources and licences (NASA, public domain).
 
-**Why no flags.** The Cohere 2.0, Nemotron and Rumble scripts carry a [`[tool.hf-jobs]` header](https://huggingface.co/docs/hub/jobs-configuration#define-the-launch-config-in-the-script) that sets the GPU, image and secrets. The other scripts have no header yet and take flags, as in the MOSS command. `hf jobs uv run --dry-run <script>` shows the resolved settings.
+**Why no flags.** The Cohere 2.0, Nemotron, MOSS server and Rumble scripts carry a [`[tool.hf-jobs]` header](https://huggingface.co/docs/hub/jobs-configuration#define-the-launch-config-in-the-script) that sets the GPU, image and secrets. The other scripts have no header yet and take flags, as in the MOSS sequential command. `hf jobs uv run --dry-run <script>` shows the resolved settings.
 
 </details>
 
@@ -94,12 +94,12 @@ hf jobs uv run \
 | A lot of English audio, as fast as possible | `granite-turboctc-transcribe.py` | Lowercase, no punctuation |
 | A language Cohere doesn't cover (102 FLEURS languages) | `buzzasr-transcribe.py` | One model per language; mostly lowercase, no punctuation |
 | Word-level timestamps (subtitles, search, alignment) | `easytranscriber-transcribe.py` | Four-stage pipeline, slower |
-| Who said what, in English or Chinese | `moss-transcribe-diarize.py` (`-server.py` for many files) | Slow on long files; server version needs `a100-large` |
+| Who said what, in English or Chinese | `moss-transcribe-diarize.py` (`-server.py` for many files) | Slow on long files; `-server.py` runs on [`cr.hf.co/uv-scripts/sglang-omni`](https://huggingface.co/containers/uv-scripts/sglang-omni) and needs `a100-large` |
 | Word timestamps and speaker tags from one model, in 40 languages (speaker tags in 13) | `nemotron-transcribe.py` | ~8 min fixed setup before the first file |
-| Nemotron text for a large batch, resumable | `nemotron-transcribe-saturate.py` | Plain text only |
+| Nemotron text for a large batch, resumable | `nemotron-transcribe-saturate.py` | Plain text only; runs on [`cr.hf.co/uv-scripts/sglang-omni`](https://huggingface.co/containers/uv-scripts/sglang-omni) |
 | Punctuated text in 45 languages, cheaply (5 h of audio in 40 s on an L4) | `rumble-transcribe.py` | Plain text only; drops laughter and fillers by default |
 
-The Cohere 2.0, Nemotron and Rumble scripts set their own GPU and image in `[tool.hf-jobs]`. For example, Cohere Transcribe 2.0 (2B or `--model nano`, Apache 2.0, ungated):
+The Cohere 2.0, Nemotron, MOSS server and Rumble scripts set their own GPU and image in `[tool.hf-jobs]`. For example, Cohere Transcribe 2.0 (2B or `--model nano`, Apache 2.0, ungated):
 
 <details>
 <summary>Cohere Transcribe 2.0 commands</summary>
