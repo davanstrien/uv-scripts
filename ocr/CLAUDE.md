@@ -446,8 +446,8 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 - **2026-12-16** — moved `tesseract-ocr.py` (`core`, `active`) onto public runtime image
   `cr.hf.co/uv-scripts/tesseract:5-bookworm` (`images/tesseract/`, `121.8 MB`, digest
   `sha256:b0b18b7452e66fded3168d6a77afe9f1a7873f5cf59beefe83e7c8fab198a3cc`, built via
-  `hf containers build --job` on `cpu-basic` in ~25 s). Preinstalls Tesseract 5.3.0 + 9
-  language packs (`eng`, `deu`, `fra`, `ita`, `lat`, `nld`, `osd`, `por`, `spa`), skipping
+  `hf containers build --job` on `cpu-basic` in ~25 s). Preinstalls Tesseract 5.3.0 + 8
+  language packs + `osd` (`eng`, `deu`, `fra`, `ita`, `lat`, `nld`, `osd`, `por`, `spa`), skipping
   startup `apt-get` while keeping best-effort apt fallback for uncommon `--lang` codes.
   Smoke-tested on `cpu-upgrade` (`uv-scripts/ocr-demo`, 7/7 pages, 0 `[OCR ERROR]`, 11 s
   cold pull + 59 s run).

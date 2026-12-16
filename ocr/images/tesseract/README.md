@@ -17,6 +17,8 @@ hf containers build --job --flavor cpu-basic \
     -t cr.hf.co/uv-scripts/tesseract:5-bookworm \
     -t cr.hf.co/uv-scripts/tesseract:latest \
     hf://buckets/<ns>/<bucket>/tesseract
+# After smoke-testing private pulls, flip public via the Hub UI or:
+# PUT https://huggingface.co/api/containers/uv-scripts/tesseract/settings {"private": false}
 ```
 
 Why a custom image:
