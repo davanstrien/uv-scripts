@@ -3,14 +3,18 @@
 # dependencies = [
 #     "pytesseract",
 #     "datasets>=3.1.0",
-#     "huggingface-hub[hf_transfer]",
+#     "huggingface-hub",
 #     "pillow",
 #     "tqdm",
 # ]
 #
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/tesseract:5-bookworm"
 # flavor = "cpu-upgrade"
 # secrets = ["HF_TOKEN"]
+#
+# [tool.uv-scripts]
+# maintenance = "active"
 # ///
 """
 Plain-text OCR with **Tesseract** — the classical CPU OCR engine, as a baseline.
@@ -24,13 +28,14 @@ markdown — Tesseract has no notion of tables/formulas/layout-as-markdown.
 CPU-ONLY: this recipe deliberately does not require a GPU. Run it on a
 `cpu-basic` / `cpu-upgrade` flavor. `--num-workers` fans OCR out across cores.
 
-SYSTEM DEPENDENCY: the `tesseract` binary is NOT in the default Jobs image. On
-startup this script installs it via apt (`tesseract-ocr`; Jobs containers run as
-root). For non-English languages it also tries to install the matching
-`tesseract-ocr-<lang>` data pack. If your Jobs image blocks apt, bake Tesseract
-into a custom `--image` instead.
+SYSTEM DEPENDENCY: on HF Jobs, the `[tool.hf-jobs]` header picks
+`cr.hf.co/uv-scripts/tesseract:5-bookworm` (Tesseract 5 + `eng`, `deu`, `fra`,
+`ita`, `lat`, `nld`, `osd`, `por`, `spa` preinstalled), so default runs skip
+`apt-get` completely. If run on a bare image or with an unbundled `--lang`
+code, the script falls back to installing `tesseract-ocr` /
+`tesseract-ocr-<lang>` via apt (Jobs containers run as root).
 
-HF Jobs (CPU — no GPU needed). The script header sets the flavor
+HF Jobs (CPU — no GPU needed). The script header sets the image, flavor
 (`cpu-upgrade`) and the HF_TOKEN secret; this needs `hf` CLI 1.32+:
 
     hf jobs uv run \\
@@ -40,11 +45,12 @@ HF Jobs (CPU — no GPU needed). The script header sets the flavor
 
 Language packs (apt codes are 3-letter ISO 639-2, same as Tesseract's `--lang`):
 
-    --lang eng            English (default; ships with the base package)
-    --lang fra            French   (installs tesseract-ocr-fra)
+    --lang eng            English (default; preinstalled in the container image)
+    --lang fra            French   (preinstalled; other codes fall back to apt)
     --lang eng+fra        multiple languages, '+'-joined
 
 Engine: Tesseract OCR (https://github.com/tesseract-ocr/tesseract), Apache-2.0.
+Image: https://huggingface.co/containers/uv-scripts/tesseract (Dockerfile in images/tesseract/)
 """
 
 import argparse
@@ -84,9 +90,10 @@ OCR_ERROR = "[OCR ERROR]"
 def ensure_tesseract_installed(lang: str) -> None:
     """Install the `tesseract` binary (and language data) if it's missing.
 
-    The default Jobs image has no `tesseract`. Containers run as root, so apt
-    works. The base `tesseract-ocr` package ships English; other languages need
-    their own `tesseract-ocr-<code>` data pack. Base install is fatal on
+    The `[tool.hf-jobs]` image (`cr.hf.co/uv-scripts/tesseract`) preinstalls
+    `tesseract-ocr` and common European language packs, so default Jobs runs
+    are a no-op here. On bare images or for extra `--lang` packs, Jobs
+    containers run as root so apt fallback works. Base install is fatal on
     failure (nothing to OCR with); language-pack installs are best-effort (a
     missing pack surfaces as a clear Tesseract error at OCR time anyway).
     """
@@ -94,10 +101,13 @@ def ensure_tesseract_installed(lang: str) -> None:
 
     if shutil.which("tesseract") is None:
         logger.info("`tesseract` not found — installing via apt (Jobs runs as root)...")
+        apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
         try:
-            subprocess.run(["apt-get", "update", "-qq"], check=True)
+            subprocess.run(["apt-get", "update", "-qq"], check=True, env=apt_env)
             subprocess.run(
-                ["apt-get", "install", "-y", "-qq", "tesseract-ocr"], check=True
+                ["apt-get", "install", "-y", "-qq", "tesseract-ocr"],
+                check=True,
+                env=apt_env,
             )
         except Exception as e:
             logger.error(f"Failed to apt-install tesseract-ocr: {e}")
@@ -111,7 +121,8 @@ def ensure_tesseract_installed(lang: str) -> None:
             sys.exit(1)
         logger.info("Installed tesseract.")
 
-    # Install any missing non-English language data packs (best-effort).
+    # Install any missing language data packs (best-effort, per package so one
+    # unmapped code does not abort installing the rest; Debian maps '_' -> '-').
     try:
         import pytesseract
 
@@ -120,16 +131,26 @@ def ensure_tesseract_installed(lang: str) -> None:
         available = set()
     missing = [c for c in requested if c not in available and c not in ("osd",)]
     if missing:
-        pkgs = [f"tesseract-ocr-{c}" for c in missing]
-        logger.info(f"Installing language data pack(s): {pkgs}")
+        apt_env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
         try:
-            subprocess.run(["apt-get", "update", "-qq"], check=True)
-            subprocess.run(["apt-get", "install", "-y", "-qq", *pkgs], check=True)
+            subprocess.run(["apt-get", "update", "-qq"], check=True, env=apt_env)
         except Exception as e:
-            logger.warning(
-                f"Could not install language pack(s) {pkgs}: {e}. "
-                f"OCR will fail for those languages if the data is absent."
-            )
+            logger.warning(f"apt-get update failed for missing language pack(s) {missing}: {e}")
+            return
+        for code in missing:
+            pkg = f"tesseract-ocr-{code.replace('_', '-')}"
+            logger.info(f"Installing language data pack: {pkg}")
+            try:
+                subprocess.run(
+                    ["apt-get", "install", "-y", "-qq", pkg],
+                    check=True,
+                    env=apt_env,
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Could not install language pack {pkg}: {e}. "
+                    f"OCR will fail for '{code}' if the data is absent."
+                )
 
 
 def detect_tesseract_version() -> str:
@@ -335,11 +356,17 @@ def main(
 
     start_time = datetime.now(timezone.utc)
 
-    # Fan-out defaults to all cores. When running >1 worker, cap Tesseract's own
-    # OpenMP threads to 1 so N processes don't oversubscribe the CPU (per the
-    # Tesseract FAQ). Must be set before the binary is invoked.
+    # Fan-out defaults to the container's CPU quota (CPU_CORES on HF Jobs;
+    # os.cpu_count() reports the host's cores and would oversubscribe RAM/CPU).
+    # When running >1 worker, cap Tesseract's own OpenMP threads to 1 so N
+    # processes don't oversubscribe the CPU (per the Tesseract FAQ). Must be
+    # set before the binary is invoked.
     if num_workers <= 0:
-        num_workers = os.cpu_count() or 1
+        try:
+            quota = int(float(os.environ.get("CPU_CORES", "")))
+        except ValueError:
+            quota = 0
+        num_workers = quota if quota > 0 else (os.cpu_count() or 1)
     if num_workers > 1:
         os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
@@ -512,12 +539,12 @@ if __name__ == "__main__":
         print("\nExamples:")
         print("\n1. Basic OCR (English):")
         print("   uv run tesseract-ocr.py input-dataset output-dataset")
-        print("\n2. Another language (installs the data pack on Jobs):")
+        print("\n2. Another language (common European packs are preinstalled; others use apt):")
         print("   uv run tesseract-ocr.py docs results --lang fra")
         print("\n3. Test with a small sample, no push:")
         print("   uv run tesseract-ocr.py large-dataset out --max-samples 5 --dry-run")
         print("\n4. Running on HF Jobs (CPU flavor):")
-        print("   # header sets flavor + HF_TOKEN secret (hf CLI 1.32+)")
+        print("   # header sets image + flavor + HF_TOKEN secret (hf CLI 1.32+)")
         print("   hf jobs uv run \\")
         print(
             "     https://huggingface.co/datasets/uv-scripts/ocr/raw/main/tesseract-ocr.py \\"
@@ -554,7 +581,7 @@ Page segmentation modes (--psm), common ones:
         "--lang",
         default="eng",
         help="Tesseract language code(s), '+'-joined (default: eng). "
-        "Non-English packs are apt-installed on Jobs.",
+        "Common European packs (eng, deu, fra, ita, lat, nld, por, spa) are preinstalled in the Jobs image; other codes fall back to apt.",
     )
     parser.add_argument(
         "--psm",
@@ -572,7 +599,7 @@ Page segmentation modes (--psm), common ones:
         "--num-workers",
         type=int,
         default=0,
-        help="Parallel OCR workers (default: 0 = all CPU cores)",
+        help="Parallel OCR workers (default: 0 = container CPU_CORES quota, else os.cpu_count())",
     )
     parser.add_argument("--hf-token", help="Hugging Face API token")
     parser.add_argument(

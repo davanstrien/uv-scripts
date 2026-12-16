@@ -117,6 +117,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `falcon-ocr.py`, `falcon-ocr-bucket.py` | ✅ | falcon-perception | a10g-small | **v1, revision-pinned** (root repo became v1.5 in place); `falcon-ocr.py` frozen — see gotcha |
 | `falcon-ocr-1.5.py` | ✅ | falcon-perception | a10g-small | v1.5 release head, revision-pinned; active — see gotcha |
 | `pp-ocrv6.py`, `pp-doclayout.py` | ✅+image | PaddleOCR 3.8 / PaddleX (`cr.hf.co/uv-scripts/paddleocr:3.8-cu129`, cu129) | t4-small | classical det+rec / layout; shared cu129 image (T4/A10G/Blackwell); dataset **or** bucket I/O |
+| `tesseract-ocr.py` | ✅+image | Tesseract 5 (`cr.hf.co/uv-scripts/tesseract:5-bookworm`, CPU) | cpu-upgrade | classical CPU baseline; Tesseract 5.3 + 9 packs (`eng/deu/fra/ita/lat/nld/osd/por/spa`) preinstalled, apt fallback for other `--lang` |
 | `ocria-nano.py` | 🧪 | LiteParse (CPU) | cpu-upgrade | 8.1M-param det+rec+layout pipeline; no GPU path; modified OpenRAIL-M weights |
 
 **License note:** Surya and `lift` ship code as Apache-2.0 but **weights under a modified OpenRAIL-M**
@@ -441,6 +442,15 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 ---
 
 ## Change log
+
+- **2026-12-16** — moved `tesseract-ocr.py` (`core`, `active`) onto public runtime image
+  `cr.hf.co/uv-scripts/tesseract:5-bookworm` (`images/tesseract/`, `121.8 MB`, digest
+  `sha256:b0b18b7452e66fded3168d6a77afe9f1a7873f5cf59beefe83e7c8fab198a3cc`, built via
+  `hf containers build --job` on `cpu-basic` in ~25 s). Preinstalls Tesseract 5.3.0 + 8
+  language packs + `osd` (`eng`, `deu`, `fra`, `ita`, `lat`, `nld`, `osd`, `por`, `spa`), skipping
+  startup `apt-get` while keeping best-effort apt fallback for uncommon `--lang` codes.
+  Smoke-tested on `cpu-upgrade` (`uv-scripts/ocr-demo`, 7/7 pages, 0 `[OCR ERROR]`, 11 s
+  cold pull + 59 s run).
 
 - **2026-12-03** — added `paddleocr-vl-1.8.py` (`experimental`, `🧪+image`) and public runtime image
   `cr.hf.co/davanstrien/paddleocr-vl-1.8:1.8-vllm-0.30.0` (`images/paddleocr-vl-1.8/`, digest
