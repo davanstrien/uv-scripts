@@ -82,7 +82,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 MODEL = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
-SGLANG_OMNI_VENV = Path(os.environ.get("SGLANG_OMNI_VENV", "/opt/sglang-omni-venv"))
+SGLANG_OMNI_VENV = Path(
+    os.environ.get("SGLANG_OMNI_VENV") or "/opt/sglang-omni-venv"
+)
 SERVE_ARGS = [
     "--asr.engine.max_running_requests",
     "16",
@@ -134,6 +136,23 @@ def discover_audio_files(input_dir: Path) -> list[Path]:
     ]
 
 
+def parse_server_url(server: str):
+    """Validate and parse --server URL; exit cleanly on malformed values."""
+    normalized = server.rstrip("/")
+    parsed = urlparse(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        logger.error(
+            f"Invalid --server URL {server!r}: expected http(s)://host[:port]"
+        )
+        sys.exit(1)
+    try:
+        _ = parsed.port
+    except ValueError:
+        logger.error(f"Invalid port in --server URL {server!r}")
+        sys.exit(1)
+    return normalized, parsed
+
+
 def is_local(server: str) -> bool:
     return urlparse(server).hostname in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 
@@ -143,38 +162,63 @@ def is_jobs_endpoint(server: str) -> bool:
     return url.scheme == "https" and (url.hostname or "").endswith(".hf.jobs")
 
 
+_CACHED_TOKEN: str | None = None
+_TOKEN_RESOLVED = False
+
+
 def auth_headers(server: str) -> dict[str, str]:
     """Send HF Bearer auth only to https *.hf.jobs endpoints."""
+    global _CACHED_TOKEN, _TOKEN_RESOLVED
     if not is_jobs_endpoint(server):
         return {}
-    from huggingface_hub import get_token
+    if not _TOKEN_RESOLVED:
+        from huggingface_hub import get_token
 
-    token = get_token()
-    return {"Authorization": f"Bearer {token}"} if token else {}
+        _CACHED_TOKEN = get_token()
+        _TOKEN_RESOLVED = True
+    return {"Authorization": f"Bearer {_CACHED_TOKEN}"} if _CACHED_TOKEN else {}
 
 
-def server_is_up(server: str) -> bool:
+def probe_server_health(server: str) -> tuple[bool, int | None]:
+    """Return (ready, http_status_or_None) for /health."""
     import requests
 
     try:
         resp = requests.get(
             f"{server}/health", headers=auth_headers(server), timeout=5
         )
-        return resp.status_code == 200
+        return resp.status_code == 200, resp.status_code
     except requests.RequestException:
-        return False
+        return False, None
+
+
+def server_is_up(server: str) -> bool:
+    ready, status = probe_server_health(server)
+    if status in (401, 403):
+        logger.error(
+            f"Server at {server} rejected authentication (HTTP {status}). "
+            "Check HF_TOKEN / `hf auth login` with read access to the serving job."
+        )
+        sys.exit(1)
+    return ready
 
 
 def find_sgl_omni() -> Path | None:
     candidate = SGLANG_OMNI_VENV / "bin" / "sgl-omni"
-    if candidate.exists():
+    if candidate.is_file() and os.access(candidate, os.X_OK):
         return candidate
     found = shutil.which("sgl-omni")
     return Path(found) if found else None
 
 
 def start_local_server(server: str) -> subprocess.Popen:
-    port = urlparse(server).port or 8000
+    url = urlparse(server)
+    if url.scheme != "http" or url.hostname == "::1" or url.port is None:
+        logger.error(
+            f"No server answers at {server}. To auto-start a local sgl-omni server, "
+            "pass an explicit IPv4 HTTP URL with a port such as http://127.0.0.1:8000."
+        )
+        sys.exit(1)
     sgl_omni = find_sgl_omni()
     if sgl_omni is None:
         logger.error(
@@ -184,11 +228,23 @@ def start_local_server(server: str) -> subprocess.Popen:
             "at a running sgl-omni endpoint."
         )
         sys.exit(1)
-    if shutil.which("nvidia-smi") is None:
+    if (
+        shutil.which("nvidia-smi") is None
+        or subprocess.run(["nvidia-smi"], capture_output=True, check=False).returncode
+        != 0
+    ):
         logger.error("No GPU found: run on a GPU flavor (a100-large recommended)")
         sys.exit(1)
     env = {**os.environ}
     env.pop("VIRTUAL_ENV", None)
+    # Strip the driver script's ephemeral uv venv bin and put sgl-omni's venv first.
+    own_bin = os.path.realpath(os.path.join(sys.prefix, "bin"))
+    path_parts = [
+        p
+        for p in env.get("PATH", "").split(os.pathsep)
+        if p and os.path.realpath(p) != own_bin
+    ]
+    env["PATH"] = os.pathsep.join([str(sgl_omni.parent), *path_parts])
     cmd = [
         str(sgl_omni),
         "serve",
@@ -197,7 +253,7 @@ def start_local_server(server: str) -> subprocess.Popen:
         "--host",
         "127.0.0.1",
         "--port",
-        str(port),
+        str(url.port),
         *SERVE_ARGS,
     ]
     logger.info(f"Starting local sgl-omni server: {' '.join(cmd)}")
@@ -218,7 +274,7 @@ def stop_server(process: subprocess.Popen | None) -> None:
             pass
         process.wait()
     except ProcessLookupError:
-        pass
+        process.wait()
 
 
 def transcribe_clip(server: str, clip: Path, duration_s: float, timeout_s: int) -> dict:
@@ -402,14 +458,15 @@ def main():
     parser = argparse.ArgumentParser(
         description="Concurrent transcription + diarization via in-job sgl-omni server.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="See module docstring for the full `hf jobs run` command.",
+        epilog="See module docstring for the `hf jobs uv run` command (auto-starts local sgl-omni).",
     )
     parser.add_argument("input_dir", help="Directory containing audio files")
     parser.add_argument("output_dir", help="Directory to write transcript JSON files")
     parser.add_argument(
         "--server",
         default="http://127.0.0.1:8000",
-        help="sgl-omni server base URL (default: in-job localhost:8000)",
+        help="sgl-omni server base URL (default: http://127.0.0.1:8000; auto-starts "
+        "local sgl-omni if nothing is listening, or sends HF Bearer auth to https://*.hf.jobs)",
     )
     parser.add_argument(
         "--concurrency",
@@ -439,6 +496,12 @@ def main():
     )
 
     args = parser.parse_args()
+    args.server, _ = parse_server_url(args.server)
+    if is_jobs_endpoint(args.server) and not auth_headers(args.server):
+        logger.warning(
+            f"{args.server} is an HF Jobs endpoint but no HF token was found; "
+            "requests will likely return 401/403 (set HF_TOKEN or run `hf auth login`)."
+        )
 
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
@@ -470,12 +533,15 @@ def main():
     logger.info(f"Found {len(files)} audio file(s) to process")
 
     server_process: subprocess.Popen | None = None
-    if server_is_up(args.server):
+    already_up = server_is_up(args.server)
+    if already_up:
         logger.info(f"Using existing server at {args.server}")
     elif is_local(args.server):
         server_process = start_local_server(args.server)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        wait_for_server(args.server, process=server_process)
+        if not already_up:
+            wait_for_server(args.server, process=server_process)
 
         part_seconds = int(args.part_minutes * 60)
         start_time = time.time()
@@ -534,11 +600,12 @@ if __name__ == "__main__":
         print("=" * 60)
         print("Concurrent Transcription + Diarization (sgl-omni server)")
         print("=" * 60)
-        print("\nDriver for an in-job sgl-omni server: splits long audio to")
-        print("fit the model's context window, posts files concurrently,")
-        print("writes JSON segments with timestamps + speaker labels.")
-        print("\nSee module docstring for the full `hf jobs run` command")
-        print("(server + driver in one job, a100-large recommended).")
+        print("\nStarts an in-job sgl-omni server automatically on")
+        print("cr.hf.co/uv-scripts/sglang-omni (or connects to --server),")
+        print("splits long audio to fit the model's context window, posts")
+        print("files concurrently, and writes JSON segments + speaker labels.")
+        print("\nSee module docstring for the `hf jobs uv run` command")
+        print("(the [tool.hf-jobs] header sets image, a100-large, and HF_TOKEN).")
         print("\nFor full help: uv run moss-transcribe-diarize-server.py --help")
         sys.exit(0)
 

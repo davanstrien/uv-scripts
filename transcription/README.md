@@ -280,7 +280,7 @@ The folder scripts take `/input /output` and `--max-files N` for a test run (the
 |------|---------|-------------|
 | `--concurrency` | 4 | Concurrent transcription requests (KV-cache bound; 6 works on A100) |
 | `--part-minutes` | 55 | Clip length for splitting long audio (longest that fits the context window). Speaker labels reset between clips |
-| `--server` | `http://127.0.0.1:8000` | sgl-omni server URL (in-job localhost by default) |
+| `--server` | `http://127.0.0.1:8000` | sgl-omni server URL (auto-starts local `sgl-omni` on `cr.hf.co/uv-scripts/sglang-omni` if nothing is listening; sends HF Bearer auth to `https://<job_id>--8000.hf.jobs`) |
 | `--request-timeout` | 3600 | Per-request timeout in seconds |
 | `--emit-txt` | off | Also write `.txt` transcripts |
 | `--max-files` | all | Limit files to process (for testing) |

@@ -181,9 +181,9 @@ def prepare_checkpoint() -> Path:
 
 def install_sglang_omni() -> Path:
     """Return the prebuilt SGLang-Omni binary, or install into a venv as fallback."""
-    venv = Path(SERVING["venv"])
+    venv = Path(os.environ.get("SGLANG_OMNI_VENV") or SERVING["venv"])
     sgl_omni = venv / "bin" / "sgl-omni"
-    if sgl_omni.exists():
+    if sgl_omni.is_file() and os.access(sgl_omni, os.X_OK):
         print(f"using prebuilt sgl-omni at {sgl_omni}", file=sys.stderr)
         return sgl_omni
     uv = shutil.which("uv")
