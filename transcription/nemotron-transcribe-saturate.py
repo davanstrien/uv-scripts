@@ -6,10 +6,13 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "hongccc/sglang-omni@sha256:06ed306707bcf3d9e9beb5ba7ce66f09a666cac11c23455ece50c34199c0e985"
+# image = "cr.hf.co/uv-scripts/sglang-omni:61a23967"
 # flavor = "rtx-pro-6000"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
+#
+# [tool.uv-scripts]
+# maintenance = "active"
 # ///
 """
 Transcribe audio with NVIDIA Nemotron 3.5 Transcribe on SGLang-Omni, via saturate.
@@ -29,17 +32,19 @@ over the vLLM recipe:
   dropped connection is sent again (saturate 0.3.1 retries a multipart upload held
   in memory); one that still fails, or that the server rejects, is recorded as
   `{id, error}`, and `--retry-errors` re-admits only those on a later run.
-- **No NeMo install**: SGLang-Omni is one pip install on the image below.
+- **No NeMo install**: SGLang-Omni is preinstalled in the container image
+  (`cr.hf.co/uv-scripts/sglang-omni:61a23967`, Dockerfile in
+  `images/sglang-omni/`).
 
 What it does NOT do (SGLang-Omni's integration, per the model card): no word
 timestamps, no speaker tags, no translation, no speculative decoding. Use
 `nemotron-transcribe.py --timestamps` for those. Each file is one request of up to
 one hour (the model's limit); there is no splitting here.
 
-Run on HF Jobs. The script installs SGLang-Omni into its own venv on the image and
-starts `sgl-omni serve` itself; the [tool.hf-jobs] header declares the image (the
-SGLang-Omni install guide's image, pinned by digest), the hardware and the HF_TOKEN
-secret (`hf` CLI 1.32+):
+Run on HF Jobs. The script starts `sgl-omni serve` from the image's prebuilt venv
+(or installs SGLang-Omni on demand if overridden with another `--image`); the
+`[tool.hf-jobs]` header declares the image, the hardware and the HF_TOKEN secret
+(`hf` CLI 1.32+):
 
   hf jobs uv run --detach \\
       https://huggingface.co/datasets/uv-scripts/transcription/raw/main/nemotron-transcribe-saturate.py \\
@@ -175,10 +180,11 @@ def prepare_checkpoint() -> Path:
 
 
 def install_sglang_omni() -> Path:
-    """Install SGLang-Omni into its own venv, as the install guide does."""
-    venv = Path(SERVING["venv"])
+    """Return the prebuilt SGLang-Omni binary, or install into a venv as fallback."""
+    venv = Path(os.environ.get("SGLANG_OMNI_VENV") or SERVING["venv"])
     sgl_omni = venv / "bin" / "sgl-omni"
-    if sgl_omni.exists():
+    if sgl_omni.is_file() and os.access(sgl_omni, os.X_OK):
+        print(f"using prebuilt sgl-omni at {sgl_omni}", file=sys.stderr)
         return sgl_omni
     uv = shutil.which("uv")
     if uv is None:

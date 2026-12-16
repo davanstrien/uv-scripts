@@ -4,7 +4,17 @@
 #     "requests",
 #     "librosa",
 #     "soundfile",
+#     "huggingface-hub",
 # ]
+#
+# [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/sglang-omni:61a23967"
+# flavor = "a100-large"
+# timeout = "8h"
+# secrets = ["HF_TOKEN"]
+#
+# [tool.uv-scripts]
+# maintenance = "active"
 # ///
 
 """
@@ -16,28 +26,29 @@ concurrently — continuous batching decodes many tapes at once (measured
 47.4x realtime aggregate on a100-large: 174.5 h of audio in 3.8 h for
 $9.46, vs 3.2x realtime for the sequential transformers recipe).
 
-This script is the *driver* half: it expects the server on localhost
-(started by the job command below), splits long audio to fit the model's
-context window, posts files concurrently, and writes JSON (+ .txt).
+When `--server` is localhost (the default) and nothing is already listening
+there, the script starts `sgl-omni serve` from the image's prebuilt venv
+(`/opt/sglang-omni-venv/bin/sgl-omni`), splits long audio to fit the model's
+context window, posts files concurrently, writes JSON (+ .txt), and stops the
+server when done. Point `--server` at an existing endpoint (including an HF
+Jobs `--expose 8000` URL) to reuse a running server instead.
 
 Requires a GPU with enough KV-cache room for long audio — use a100-large
 (80 GB). 24 GB cards (l4x1, a10g) OOM on tapes over ~30 min.
 
-Run on HF Jobs (single command — installs sglang-omni per upstream docs,
-starts the server, then runs this driver against it):
+Run on HF Jobs (image, flavor, timeout and HF_TOKEN secret come from
+`[tool.hf-jobs]`; needs `hf` CLI 1.32+):
 
-  hf jobs run --detach --flavor a100-large -s HF_TOKEN --timeout 8h \\
-      -v hf://buckets/user/audio-files:/input:ro \\
-      -v hf://buckets/user/transcripts:/output \\
-      lmsysorg/sglang-omni:dev -- \\
-      bash -c "pip install -q uv; git clone --depth 1 https://github.com/sgl-project/sglang-omni.git && cd sglang-omni && uv venv .venv -p 3.12 && . .venv/bin/activate && uv pip install . && (sgl-omni serve --model-path OpenMOSS-Team/MOSS-Transcribe-Diarize --host 0.0.0.0 --port 8000 --max-running-requests 16 --mem-fraction-static 0.80 &) && uv run https://huggingface.co/datasets/uv-scripts/transcription/raw/main/moss-transcribe-diarize-server.py /input /output --emit-txt"
+  hf jobs uv run --detach \\
+      -v hf://buckets/your-username/audio-files:/input:ro \\
+      -v hf://buckets/your-username/transcripts:/output \\
+      https://huggingface.co/datasets/uv-scripts/transcription/raw/main/moss-transcribe-diarize-server.py \\
+      /input /output --emit-txt
 
-The image is the upstream-recommended sgl-omni base (prebakes UCX/flash-attn/
-sglang; validated 2026-07-16 — 100% coverage, 8.2x realtime on 2 test tapes).
-sglang-omni has no PyPI package or preinstalled image (checked same day), so
-the in-job source install is the official path. This driver relies on
-sgl-omni's `verbose_json` parsed speaker segments, so serve with sgl-omni
-as shown.
+Image: https://huggingface.co/containers/uv-scripts/sglang-omni (Dockerfile in
+images/sglang-omni/). Model weights are not baked in; they pull from the Hub at
+runtime. This driver relies on sgl-omni's `verbose_json` parsed speaker
+segments.
 
 Input:                              Output:
   /input/tape1.mp3            ->      /output/tape1.json  (segments; parts merged)
@@ -56,16 +67,32 @@ import argparse
 import concurrent.futures
 import json
 import logging
+import os
 import re
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 MODEL = "OpenMOSS-Team/MOSS-Transcribe-Diarize"
+SGLANG_OMNI_VENV = Path(
+    os.environ.get("SGLANG_OMNI_VENV") or "/opt/sglang-omni-venv"
+)
+SERVE_ARGS = [
+    "--asr.engine.max_running_requests",
+    "16",
+    "--asr.engine.cuda_graph_max_bs",
+    "16",
+    "--mem-fraction-static",
+    "0.80",
+]
 
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".wma", ".aac", ".opus"}
 
@@ -109,12 +136,158 @@ def discover_audio_files(input_dir: Path) -> list[Path]:
     ]
 
 
+def parse_server_url(server: str):
+    """Validate and parse --server URL; exit cleanly on malformed values."""
+    normalized = server.rstrip("/")
+    parsed = urlparse(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        logger.error(
+            f"Invalid --server URL {server!r}: expected http(s)://host[:port]"
+        )
+        sys.exit(1)
+    try:
+        _ = parsed.port
+    except ValueError:
+        logger.error(f"Invalid port in --server URL {server!r}")
+        sys.exit(1)
+    return normalized, parsed
+
+
+def is_local(server: str) -> bool:
+    return urlparse(server).hostname in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+
+
+def is_jobs_endpoint(server: str) -> bool:
+    url = urlparse(server)
+    return url.scheme == "https" and (url.hostname or "").endswith(".hf.jobs")
+
+
+_CACHED_TOKEN: str | None = None
+_TOKEN_RESOLVED = False
+
+
+def auth_headers(server: str) -> dict[str, str]:
+    """Send HF Bearer auth only to https *.hf.jobs endpoints."""
+    global _CACHED_TOKEN, _TOKEN_RESOLVED
+    if not is_jobs_endpoint(server):
+        return {}
+    if not _TOKEN_RESOLVED:
+        from huggingface_hub import get_token
+
+        _CACHED_TOKEN = get_token()
+        _TOKEN_RESOLVED = True
+    return {"Authorization": f"Bearer {_CACHED_TOKEN}"} if _CACHED_TOKEN else {}
+
+
+def probe_server_health(server: str) -> tuple[bool, int | None]:
+    """Return (ready, http_status_or_None) for /health."""
+    import requests
+
+    try:
+        resp = requests.get(
+            f"{server}/health", headers=auth_headers(server), timeout=5
+        )
+        return resp.status_code == 200, resp.status_code
+    except requests.RequestException:
+        return False, None
+
+
+def server_is_up(server: str) -> bool:
+    ready, status = probe_server_health(server)
+    if status in (401, 403):
+        logger.error(
+            f"Server at {server} rejected authentication (HTTP {status}). "
+            "Check HF_TOKEN / `hf auth login` with read access to the serving job."
+        )
+        sys.exit(1)
+    return ready
+
+
+def find_sgl_omni() -> Path | None:
+    candidate = SGLANG_OMNI_VENV / "bin" / "sgl-omni"
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    found = shutil.which("sgl-omni")
+    return Path(found) if found else None
+
+
+def start_local_server(server: str) -> subprocess.Popen:
+    url = urlparse(server)
+    if url.scheme != "http" or url.hostname == "::1" or url.port is None:
+        logger.error(
+            f"No server answers at {server}. To auto-start a local sgl-omni server, "
+            "pass an explicit IPv4 HTTP URL with a port such as http://127.0.0.1:8000."
+        )
+        sys.exit(1)
+    sgl_omni = find_sgl_omni()
+    if sgl_omni is None:
+        logger.error(
+            f"No sgl-omni binary found at {SGLANG_OMNI_VENV / 'bin' / 'sgl-omni'} "
+            "or on PATH. Run on the cr.hf.co/uv-scripts/sglang-omni image "
+            "(selected automatically by `[tool.hf-jobs]`), or point --server "
+            "at a running sgl-omni endpoint."
+        )
+        sys.exit(1)
+    if (
+        shutil.which("nvidia-smi") is None
+        or subprocess.run(["nvidia-smi"], capture_output=True, check=False).returncode
+        != 0
+    ):
+        logger.error("No GPU found: run on a GPU flavor (a100-large recommended)")
+        sys.exit(1)
+    env = {**os.environ}
+    env.pop("VIRTUAL_ENV", None)
+    # Strip the driver script's ephemeral venv bin and put sgl-omni's venv first.
+    own_bin = (
+        os.path.realpath(os.path.join(sys.prefix, "bin"))
+        if sys.prefix != sys.base_prefix
+        else None
+    )
+    path_parts = [
+        p
+        for p in env.get("PATH", "").split(os.pathsep)
+        if p and (own_bin is None or os.path.realpath(p) != own_bin)
+    ]
+    env["PATH"] = os.pathsep.join([str(sgl_omni.parent), *path_parts])
+    cmd = [
+        str(sgl_omni),
+        "serve",
+        "--model-path",
+        MODEL,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(url.port),
+        *SERVE_ARGS,
+    ]
+    logger.info(f"Starting local sgl-omni server: {' '.join(cmd)}")
+    return subprocess.Popen(cmd, env=env, start_new_session=True)
+
+
+def stop_server(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    logger.info("Stopping local sgl-omni server...")
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+    except ProcessLookupError:
+        process.wait()
+
+
 def transcribe_clip(server: str, clip: Path, duration_s: float, timeout_s: int) -> dict:
     import requests
 
     with open(clip, "rb") as f:
         resp = requests.post(
             f"{server}/v1/audio/transcriptions",
+            headers=auth_headers(server),
             data={
                 "model": MODEL,
                 "response_format": "verbose_json",
@@ -157,18 +330,18 @@ def write_txt(segments: list[dict], path: Path):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def wait_for_server(server: str, timeout_s: int = 1800):
-    import requests
-
+def wait_for_server(
+    server: str, process: subprocess.Popen | None = None, timeout_s: int = 1800
+):
     logger.info(f"Waiting for server at {server}...")
     deadline = time.time() + timeout_s
     while time.time() < deadline:
-        try:
-            if requests.get(f"{server}/health", timeout=5).status_code == 200:
-                logger.info("Server is ready")
-                return
-        except requests.RequestException:
-            pass
+        if server_is_up(server):
+            logger.info("Server is ready")
+            return
+        if process is not None and process.poll() is not None:
+            logger.error(f"sgl-omni serve exited early with code {process.returncode}")
+            sys.exit(1)
         time.sleep(10)
     logger.error(f"Server did not become ready within {timeout_s}s")
     sys.exit(1)
@@ -289,14 +462,15 @@ def main():
     parser = argparse.ArgumentParser(
         description="Concurrent transcription + diarization via in-job sgl-omni server.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="See module docstring for the full `hf jobs run` command.",
+        epilog="See module docstring for the `hf jobs uv run` command (auto-starts local sgl-omni).",
     )
     parser.add_argument("input_dir", help="Directory containing audio files")
     parser.add_argument("output_dir", help="Directory to write transcript JSON files")
     parser.add_argument(
         "--server",
         default="http://127.0.0.1:8000",
-        help="sgl-omni server base URL (default: in-job localhost:8000)",
+        help="sgl-omni server base URL (default: http://127.0.0.1:8000; auto-starts "
+        "local sgl-omni if nothing is listening, or sends HF Bearer auth to https://*.hf.jobs)",
     )
     parser.add_argument(
         "--concurrency",
@@ -326,6 +500,12 @@ def main():
     )
 
     args = parser.parse_args()
+    args.server, _ = parse_server_url(args.server)
+    if is_jobs_endpoint(args.server) and not auth_headers(args.server):
+        logger.warning(
+            f"{args.server} is an HF Jobs endpoint but no HF token was found; "
+            "requests will likely return 401/403 (set HF_TOKEN or run `hf auth login`)."
+        )
 
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
@@ -356,37 +536,48 @@ def main():
             return
     logger.info(f"Found {len(files)} audio file(s) to process")
 
-    wait_for_server(args.server)
+    server_process: subprocess.Popen | None = None
+    already_up = server_is_up(args.server)
+    if already_up:
+        logger.info(f"Using existing server at {args.server}")
+    elif is_local(args.server):
+        server_process = start_local_server(args.server)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        if not already_up:
+            wait_for_server(args.server, process=server_process)
 
-    part_seconds = int(args.part_minutes * 60)
-    start_time = time.time()
-    results = []
-    with tempfile.TemporaryDirectory() as tmp:
-        workdir = Path(tmp)
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=args.concurrency
-        ) as pool:
-            futures = {
-                pool.submit(
-                    process_file,
-                    f,
-                    input_dir,
-                    output_dir,
-                    args.server,
-                    part_seconds,
-                    args.request_timeout,
-                    args.emit_txt,
-                    workdir,
-                ): f
-                for f in files
-            }
-            for fut in concurrent.futures.as_completed(futures):
-                f = futures[fut]
-                try:
-                    results.append(fut.result())
-                except Exception as exc:
-                    logger.error(f"  {f.name} FAILED: {exc}")
-                    results.append({"file": f.name, "error": str(exc)})
+        part_seconds = int(args.part_minutes * 60)
+        start_time = time.time()
+        results = []
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp)
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=args.concurrency
+            ) as pool:
+                futures = {
+                    pool.submit(
+                        process_file,
+                        f,
+                        input_dir,
+                        output_dir,
+                        args.server,
+                        part_seconds,
+                        args.request_timeout,
+                        args.emit_txt,
+                        workdir,
+                    ): f
+                    for f in files
+                }
+                for fut in concurrent.futures.as_completed(futures):
+                    f = futures[fut]
+                    try:
+                        results.append(fut.result())
+                    except Exception as exc:
+                        logger.error(f"  {f.name} FAILED: {exc}")
+                        results.append({"file": f.name, "error": str(exc)})
+    finally:
+        stop_server(server_process)
 
     elapsed = time.time() - start_time
 
@@ -413,11 +604,12 @@ if __name__ == "__main__":
         print("=" * 60)
         print("Concurrent Transcription + Diarization (sgl-omni server)")
         print("=" * 60)
-        print("\nDriver for an in-job sgl-omni server: splits long audio to")
-        print("fit the model's context window, posts files concurrently,")
-        print("writes JSON segments with timestamps + speaker labels.")
-        print("\nSee module docstring for the full `hf jobs run` command")
-        print("(server + driver in one job, a100-large recommended).")
+        print("\nStarts an in-job sgl-omni server automatically on")
+        print("cr.hf.co/uv-scripts/sglang-omni (or connects to --server),")
+        print("splits long audio to fit the model's context window, posts")
+        print("files concurrently, and writes JSON segments + speaker labels.")
+        print("\nSee module docstring for the `hf jobs uv run` command")
+        print("(the [tool.hf-jobs] header sets image, a100-large, and HF_TOKEN).")
         print("\nFor full help: uv run moss-transcribe-diarize-server.py --help")
         sys.exit(0)
 
