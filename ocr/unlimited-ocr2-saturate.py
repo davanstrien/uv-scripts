@@ -379,40 +379,63 @@ def find_server_python(candidates) -> str:
     )
 
 
-def ensure_private_output(output: str, is_repo_id: bool) -> None:
-    """Fail closed unless the Hub output target is missing or already private.
+def hub_target(uri: str) -> tuple[str, str] | None:
+    """Return `(kind, 'org/name')` for an `hf://datasets/...` or `hf://buckets/...` URI."""
+    for prefix, kind in (("hf://datasets/", "dataset"), ("hf://buckets/", "bucket")):
+        if uri.startswith(prefix):
+            parts = [p for p in uri[len(prefix):].split("/") if p]
+            if len(parts) >= 2:
+                return kind, f"{parts[0]}/{parts[1]}"
+    return None
 
-    Missing dataset repos and buckets are created private by the sink; create_repo /
-    create_bucket ignore private=True for an existing target, so refuse public ones.
-    """
-    kind = target = None
-    if is_repo_id:
-        kind, target = "dataset", output
-    elif output.startswith("hf://datasets/"):
-        parts = output[len("hf://datasets/"):].split("/")
-        if len(parts) >= 2 and all(parts[:2]):
-            kind, target = "dataset", f"{parts[0]}/{parts[1]}"
-    elif output.startswith("hf://buckets/"):
-        parts = output[len("hf://buckets/"):].split("/")
-        if len(parts) >= 2 and all(parts[:2]):
-            kind, target = "bucket", f"{parts[0]}/{parts[1]}"
-    if kind is None:
+
+def resolve_output_paths(raw_output: str) -> tuple[bool, str, str]:
+    """Resolve `(is_repo_id, output, repairs_out)` keeping repairs inside the same repo/bucket."""
+    is_repo_id = bool(re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", raw_output) and not os.path.exists(raw_output))
+    output = f"hf://datasets/{raw_output}/data" if is_repo_id else raw_output
+    stripped = output.rstrip("/")
+    # Only replace a trailing `/data` subpath inside the repo/bucket (never the repo/bucket name itself).
+    target = hub_target(stripped)
+    if target is not None:
+        prefix = "hf://datasets/" if target[0] == "dataset" else "hf://buckets/"
+        subpath = stripped[len(prefix) + len(target[1]):]
+        if subpath.endswith("/data"):
+            repairs_out = stripped[: -len("/data")] + "/repairs"
+        else:
+            repairs_out = stripped + "/repairs"
+        if hub_target(repairs_out) != target:
+            sys.exit(f"internal error: repair path {repairs_out!r} escapes target {target!r}")
+    else:
+        repairs_out = re.sub(r"/data/?$", "/repairs", output) if re.search(r"/data/?$", output) else stripped + "/repairs"
+    return is_repo_id, output, repairs_out
+
+
+def ensure_private_output(output: str, repairs_out: str) -> None:
+    """Fail closed: ensure output (and repairs) resolve to the same confirmed-private Hub target."""
+    target_out = hub_target(output)
+    target_rep = hub_target(repairs_out)
+    if target_out is None or target_out != target_rep:
         sys.exit(f"refusing --private: {output!r} is not a Hub dataset or bucket output")
+    kind, target = target_out
 
     from huggingface_hub import HfApi
-    from huggingface_hub.errors import BucketNotFoundError, RepositoryNotFoundError
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
 
     api = HfApi(token=os.environ.get("HF_TOKEN"))
     if kind == "dataset":
         try:
             info = api.dataset_info(target)
+        except GatedRepoError:
+            raise
         except RepositoryNotFoundError:
-            return  # missing: the sink creates it private
+            api.create_repo(target, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(target)
     else:
         try:
             info = api.bucket_info(target)
         except BucketNotFoundError:
-            return  # missing: the sink creates it private
+            api.create_bucket(target, private=True, exist_ok=True)
+            info = api.bucket_info(target)
     if info.private is not True:
         sys.exit(f"refusing --private: {kind} {target!r} exists and is not private")
 
@@ -494,6 +517,10 @@ def main():
         # 30 s connect/write timeouts.
         args.max_side = 2048 if args.crop_mode else 1280
 
+    is_repo_id, output, repairs_out = resolve_output_paths(args.output)
+    if args.private:
+        ensure_private_output(output, repairs_out)
+
     import fsspec
     from saturate import Auto, Engine, pump
 
@@ -532,7 +559,9 @@ def main():
         return body
 
     def parse(row, body):
-        raw = body["choices"][0]["message"]["content"] or ""
+        raw = body["choices"][0]["message"]["content"]
+        if raw is None:
+            raise ValueError("response message content is null")
         raw_pages = raw.split("<PAGE>")[1:] if "<PAGE>" in raw else [raw]
         finish = body["choices"][0].get("finish_reason")
         # Decoding is greedy, so a truncated or page-misaligned window comes back the same
@@ -564,7 +593,9 @@ def main():
         }
 
     def parse_repair(row, body):
-        raw = body["choices"][0]["message"]["content"] or ""
+        raw = body["choices"][0]["message"]["content"]
+        if raw is None:
+            raise ValueError("repair response message content is null")
         finish = body["choices"][0].get("finish_reason")
         pages = raw.split("<PAGE>")[1:]
         page_raw = pages[0] if pages else raw
@@ -589,14 +620,6 @@ def main():
             "completion_tokens": usage.get("completion_tokens"),
         }
 
-    is_repo_id = re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output) and not os.path.exists(args.output)
-    output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
-    # Sibling of data/, or a subfolder of the output (saturate only reads <root>/part-*.parquet,
-    # so it never mixes the two); never a path outside the output repo or bucket.
-    repairs_out = re.sub(r"/data/?$", "/repairs", output) if re.search(r"/data/?$", output) \
-        else output.rstrip("/") + "/repairs"
-    if args.private:
-        ensure_private_output(args.output, bool(is_repo_id))
     # One window is minutes of decode, and Auto widens only on completed-request
     # evidence, so it ramps slowly from a small start. Start near the measured
     # headroom (a100-large: 8 x 32-page windows used ~25% of KV) and flush often,

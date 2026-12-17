@@ -29,6 +29,7 @@ on:
       - 'tools/run-on-jobs-template.html'
       - 'tests/test_build_catalog.py'
       - 'tests/test_lint_recipes.py'
+      - 'tests/test_hero_recipes.py'
       - '.github/workflows/check-run-on-jobs.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -53,8 +54,10 @@ jobs:
         run: python3 tests/test_build_catalog.py
       - name: Recipe linter unit tests
         run: python3 tests/test_lint_recipes.py
+      - name: Hero recipe privacy and repair regression tests
+        run: python3 tests/test_hero_recipes.py
       - name: Typecheck tools and CI tests (ty)
-        run: uvx ty check --extra-search-path tools tools/ tests/test_lint_recipes.py tests/test_build_catalog.py
+        run: uvx ty==1.4.0 check --extra-search-path tools tools/ tests/test_lint_recipes.py tests/test_build_catalog.py tests/test_hero_recipes.py
       - name: Lint and typecheck changed recipes on PRs
         if: github.event_name == 'pull_request'
         run: python3 tools/lint-recipes.py --typecheck --base "${{ github.event.pull_request.base.sha }}"

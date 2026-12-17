@@ -270,7 +270,7 @@ def ensure_private_output(output: str, is_repo_id: bool) -> None:
     change visibility; other Hub errors propagate so the run fails closed.
     """
     from huggingface_hub import HfApi
-    from huggingface_hub.errors import BucketNotFoundError, RepositoryNotFoundError
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
 
     if is_repo_id:
         kind, repo = "datasets", output
@@ -287,8 +287,11 @@ def ensure_private_output(output: str, is_repo_id: bool) -> None:
     if kind == "datasets":
         try:
             info = api.dataset_info(repo)
+        except GatedRepoError:
+            raise
         except RepositoryNotFoundError:
-            return  # the sink creates a missing output private
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(repo)
         if info.private is not True:
             sys.exit(
                 f"{repo} already exists and is public; --private cannot change an existing "
@@ -298,7 +301,8 @@ def ensure_private_output(output: str, is_repo_id: bool) -> None:
         try:
             info = api.bucket_info(repo)
         except BucketNotFoundError:
-            return  # the sink creates a missing output private
+            api.create_bucket(repo, private=True, exist_ok=True)
+            info = api.bucket_info(repo)
         if info.private is not True:
             sys.exit(
                 f"{repo} already exists and is public; --private cannot change an existing "

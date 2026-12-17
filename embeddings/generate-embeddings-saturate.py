@@ -234,10 +234,12 @@ def main():
 
     api = HfApi()
     if args.private:
-        from huggingface_hub.errors import RepositoryNotFoundError
+        from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
         try:
             existing = api.dataset_info(args.output_dataset)
+        except GatedRepoError:
+            raise
         except RepositoryNotFoundError:
             existing = None  # create_repo below makes a missing output private
         if existing is not None and existing.private is not True:

@@ -99,13 +99,16 @@ def ensure_private_dataset(repo_id: str, token: Optional[str]) -> None:
     private=True for an existing repo, so an existing public repo would stay public.
     """
     from huggingface_hub import HfApi
-    from huggingface_hub.errors import RepositoryNotFoundError
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
     api = HfApi(token=token)
     try:
         info = api.dataset_info(repo_id)
+    except GatedRepoError:
+        raise
     except RepositoryNotFoundError:
-        return  # missing: push_to_hub(private=True) creates it private
+        api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        info = api.dataset_info(repo_id)
     if info.private is not True:
         sys.exit(
             f"refusing --private: output dataset {repo_id!r} already exists and is public; "
@@ -463,12 +466,13 @@ def main(
     # Push to hub with retry and XET fallback
     logger.info(f"Pushing to {output_dataset}")
     max_retries = 3
+    commit_info = None
     for attempt in range(1, max_retries + 1):
         try:
             if attempt > 1:
                 logger.warning("Disabling XET (fallback to HTTP upload)")
                 os.environ["HF_HUB_DISABLE_XET"] = "1"
-            dataset.push_to_hub(
+            commit_info = dataset.push_to_hub(
                 output_dataset,
                 private=private,
                 token=HF_TOKEN,
@@ -508,7 +512,11 @@ def main(
     )
 
     card = DatasetCard(card_content)
-    card.push_to_hub(output_dataset, token=HF_TOKEN, create_pr=create_pr)
+    pr_revision = getattr(commit_info, "pr_revision", None) if create_pr else None
+    if pr_revision:
+        card.push_to_hub(output_dataset, token=HF_TOKEN, revision=pr_revision)
+    else:
+        card.push_to_hub(output_dataset, token=HF_TOKEN, create_pr=create_pr)
 
     logger.info("Done! GLM-OCR processing complete.")
     logger.info(

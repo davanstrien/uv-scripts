@@ -310,13 +310,16 @@ def ensure_private_dataset(repo_id: str) -> None:
     if not re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", repo_id):
         sys.exit(f"refusing --private: {repo_id!r} is not a Hub dataset repo id (org/name)")
     from huggingface_hub import HfApi
-    from huggingface_hub.errors import RepositoryNotFoundError
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
 
     api = HfApi(token=os.environ.get("HF_TOKEN"))
     try:
         info = api.dataset_info(repo_id)
+    except GatedRepoError:
+        raise
     except RepositoryNotFoundError:
-        return  # missing: ParquetSink creates it with private=True
+        api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        info = api.dataset_info(repo_id)
     if info.private is not True:
         sys.exit(
             f"refusing --private: dataset repo {repo_id!r} exists and is public "
