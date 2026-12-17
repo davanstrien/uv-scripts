@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "pillow>=10",
 # ]
 #
@@ -10,6 +10,7 @@
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
+# env = { UV_SCRIPTS_COMPILE_CACHE = "hf://buckets/uv-scripts/compile-cache" }
 # ///
 """
 Convert document images to markdown using Xiaomi-OCR-0 via saturate.
@@ -76,11 +77,14 @@ it without running the script; the script itself consumes it.
 
 import argparse
 import base64
+import contextlib
 import io
 import os
 import re
 import shlex
 import sys
+from typing import Any
+import warnings
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/xiaomi-ocr-0-saturate.py"
 from dataclasses import dataclass
@@ -99,7 +103,7 @@ from dataclasses import dataclass
 #   a10g-small 3.4 pages/s, rtx-pro-6000 9.7 pages/s, both about $0.08 per 1,000 pages.
 # - images: vLLM pin matches ovis-ocr2.py (same Qwen3_5 arch); SGLang pin matches
 #   unlimited-ocr2.py. Move them forward once a newer image passes a smoke test.
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "xiaomi-research/Xiaomi-OCR-0",
     "images": {"vllm": "vllm/vllm-openai:v0.29.0", "sglang": "lmsysorg/sglang:v0.5.20-cu130"},
     "context": 16384,
@@ -524,6 +528,47 @@ def write_card(args):
     card.push_to_hub(args.output_dataset)
 
 
+def ensure_private_dataset(repo_id: str) -> None:
+    """Fail closed: create missing output dataset private and refuse existing public ones."""
+    if not re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", repo_id):
+        sys.exit(f"refusing --private: {repo_id!r} is not a Hub dataset repo id (org/name)")
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    try:
+        info = api.dataset_info(repo_id)
+    except GatedRepoError:
+        raise
+    except RepositoryNotFoundError:
+        api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        info = api.dataset_info(repo_id)
+    if info.private is not True:
+        sys.exit(
+            f"refusing --private: dataset repo {repo_id!r} exists and is public "
+            "(visibility cannot be changed by create_repo/push_to_hub)"
+        )
+
+
+def enter_compile_cache(stack: contextlib.ExitStack, cache_uri: str, model: str, image: str) -> None:
+    """Opt-in read-only vLLM compile_cache restore; fails open on setup/restore errors."""
+    cache_uri = cache_uri.strip()
+    if not cache_uri:
+        return
+    # compile_cache restores compiled kernels and code: point this only at a bucket you trust.
+    try:
+        location = None if cache_uri.lower() in ("1", "true") else cache_uri
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            from saturate.labs.compile_cache import compile_cache, default_key
+
+            key = default_key("vllm", model, image=image)
+        cache = stack.enter_context(compile_cache(location, engine="vllm", key=key, save=False))
+        print(f"compile_cache: restore={cache.report.restore} archive={cache.report.archive}", file=sys.stderr)
+    except Exception as exc:  # fail open: the run works without the cache
+        print(f"compile_cache: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description="Xiaomi-OCR-0 batch OCR via saturate")
     ap.add_argument("input_dataset", help="Input dataset repo id (rows with an image column)")
@@ -539,6 +584,8 @@ def main():
                     help="Process only the first N rows (smoke test)")
     ap.add_argument("--max-tokens", type=int, default=SERVING["max_tokens"],
                     help="Output cap; must leave room for the image in the 16384 context")
+    ap.add_argument("--private", action="store_true",
+                    help="Require a private Hub output dataset (refuses if the repo already exists and is public)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="Re-admit rows whose only record is an error row")
     args = ap.parse_args()
@@ -547,6 +594,8 @@ def main():
         ap.error("--max-tokens must be at least 1")
     if args.max_tokens > SERVING["max_tokens"]:
         ap.error(f"--max-tokens above {SERVING['max_tokens']} can overflow the {SERVING['context']} context")
+    if args.private:
+        ensure_private_dataset(args.output_dataset)
 
     import pyarrow as pa
     from saturate import Engine, dataset_rows, pump
@@ -612,15 +661,22 @@ def main():
         engine = Engine(SERVING["model"], engine="vllm", extra_args=extra)
 
     output = f"hf://datasets/{args.output_dataset}/data"
-    with engine as endpoint:
-        stats = pump(rows, to_request, parse, endpoint, output,
-                     prepare_workers=int(float(os.environ.get("CPU_CORES") or "4")),
-                     retry_errors=args.retry_errors, schema=schema)
+    with contextlib.ExitStack() as stack:
+        if args.engine == "vllm":
+            enter_compile_cache(
+                stack, os.environ.get("UV_SCRIPTS_COMPILE_CACHE", ""), SERVING["model"], SERVING["images"]["vllm"]
+            )
+        with engine as endpoint:
+            stats = pump(rows, to_request, parse, endpoint, output,
+                         prepare_workers=int(float(os.environ.get("CPU_CORES") or "4")),
+                         retry_errors=args.retry_errors, schema=schema)
 
     write_card(args)
     print(f"https://huggingface.co/datasets/{args.output_dataset} "
           f"({stats.rows_processed} ok, {stats.rows_failed} error rows)", file=sys.stderr)
     print("XIAOMI_OCR_0_SATURATE " + stats.to_json(), flush=True)
+    if stats.rows_failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

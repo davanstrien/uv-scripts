@@ -133,6 +133,8 @@ class UnlimitedOcr2RoutingAndPrivacyTests(unittest.TestCase):
 class HeroPrivacyAndConfigTagTests(unittest.TestCase):
     def test_lighton_and_cohere_and_qwen_create_and_verify_private_and_reject_gated(self) -> None:
         lighton = _load_script("ocr/lighton-ocr3-saturate.py", "lighton_ocr3_sat_test")
+        ovis = _load_script("ocr/ovis-ocr2-saturate.py", "ovis_ocr2_sat_test")
+        xiaomi = _load_script("ocr/xiaomi-ocr-0-saturate.py", "xiaomi_ocr0_sat_test")
         cohere = _load_script("transcription/cohere-transcribe-2-saturate.py", "cohere_sat_test")
         qwen = _load_script("video/qwen38-caption.py", "qwen38_cap_test")
 
@@ -182,10 +184,16 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         with mock.patch.dict(sys.modules, fake_mods):
             lighton.ensure_private_dataset("org/fresh-lighton")
             self.assertIn("ds:org/fresh-lighton", created)
+            ovis.ensure_private_dataset("org/fresh-ovis")
+            self.assertIn("ds:org/fresh-ovis", created)
+            xiaomi.ensure_private_dataset("org/fresh-xiaomi")
+            self.assertIn("ds:org/fresh-xiaomi", created)
             with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
                 lighton.ensure_private_dataset("org/gated")
             with self.assertRaises(SystemExit):
-                lighton.ensure_private_dataset("org/pub")
+                ovis.ensure_private_dataset("org/pub")
+            with self.assertRaises(SystemExit):
+                xiaomi.ensure_private_dataset("org/pub")
 
             cohere.ensure_private_output("hf://buckets/org/fresh-bucket/out", False)
             self.assertIn("b:org/fresh-bucket", created)
@@ -333,6 +341,8 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         # 3. Structural check across all 4 vLLM hero scripts: save=False, Engine/pump outside cache try
         vllm_scripts = (
             "ocr/lighton-ocr3-saturate.py",
+            "ocr/ovis-ocr2-saturate.py",
+            "ocr/xiaomi-ocr-0-saturate.py",
             "transcription/cohere-transcribe-2-saturate.py",
             "embeddings/generate-embeddings-saturate.py",
             "video/qwen38-caption.py",
