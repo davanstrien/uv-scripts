@@ -10,6 +10,7 @@
 # flavor = "a10g-small"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
+# env = { UV_SCRIPTS_COMPILE_CACHE = "hf://buckets/uv-scripts/compile-cache" }
 # ///
 """
 Generate embeddings for a text column of a Hugging Face dataset with a vLLM server, and write
