@@ -238,6 +238,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         setattr(fake_datasets, "load_dataset", lambda *a, **kw: None)
         fake_pil = types.ModuleType("PIL")
         fake_pil_img = types.ModuleType("PIL.Image")
+        setattr(fake_pil_img, "Image", object)
         setattr(fake_pil, "Image", fake_pil_img)
         fake_toolz = types.ModuleType("toolz")
         setattr(fake_toolz, "partition_all", lambda *a: [])
