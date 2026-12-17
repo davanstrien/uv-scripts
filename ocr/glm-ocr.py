@@ -92,6 +92,27 @@ def check_cuda_availability():
         logger.info(f"CUDA is available. GPU: {torch.cuda.get_device_name(0)}")
 
 
+def ensure_private_dataset(repo_id: str, token: Optional[str]) -> None:
+    """Fail closed unless the Hub output dataset is missing or already private.
+
+    push_to_hub(private=True) creates a missing repo private, but create_repo ignores
+    private=True for an existing repo, so an existing public repo would stay public.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    api = HfApi(token=token)
+    try:
+        info = api.dataset_info(repo_id)
+    except RepositoryNotFoundError:
+        return  # missing: push_to_hub(private=True) creates it private
+    if info.private is not True:
+        sys.exit(
+            f"refusing --private: output dataset {repo_id!r} already exists and is public; "
+            "visibility cannot be changed by push_to_hub"
+        )
+
+
 def ensure_output_columns_free(dataset, columns, overwrite=False):
     """Fail fast if an output column would collide with an existing input column.
 
@@ -308,6 +329,8 @@ def main(
     HF_TOKEN = hf_token or os.environ.get("HF_TOKEN")
     if HF_TOKEN:
         login(token=HF_TOKEN)
+    if private:
+        ensure_private_dataset(output_dataset, HF_TOKEN)
 
     # Validate task
     if task not in TASK_PROMPTS:
@@ -485,7 +508,7 @@ def main(
     )
 
     card = DatasetCard(card_content)
-    card.push_to_hub(output_dataset, token=HF_TOKEN)
+    card.push_to_hub(output_dataset, token=HF_TOKEN, create_pr=create_pr)
 
     logger.info("Done! GLM-OCR processing complete.")
     logger.info(

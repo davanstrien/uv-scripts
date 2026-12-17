@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "pillow>=10",
 #     # LightOn's official client, pinned to a commit (not on PyPI). Used for its page
 #     # resize, grounding parser and dollar-delimiter repair so outputs match upstream.
@@ -111,6 +111,7 @@ without running the script; the script itself consumes it.
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -119,6 +120,7 @@ import re
 import shlex
 import sys
 import tempfile
+import warnings
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-ocr3-saturate.py"
 
@@ -297,6 +299,30 @@ def postprocess(raw: str, mode: str, fix_dollars: bool):
     return to_markdown(blocks), json.dumps([b.to_dict() for b in blocks], ensure_ascii=False)
 
 
+def ensure_private_dataset(repo_id: str) -> None:
+    """Fail closed unless `repo_id` is a dataset repo that is missing or already private.
+
+    The sink and push_to_hub create missing repos with private=True, but create_repo
+    ignores private=True for an existing repo, so an existing public repo would stay
+    public.
+    """
+    if not re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", repo_id):
+        sys.exit(f"refusing --private: {repo_id!r} is not a Hub dataset repo id (org/name)")
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    try:
+        info = api.dataset_info(repo_id)
+    except RepositoryNotFoundError:
+        return  # missing: ParquetSink creates it with private=True
+    if info.private is not True:
+        sys.exit(
+            f"refusing --private: dataset repo {repo_id!r} exists and is public "
+            "(visibility cannot be changed by create_repo/push_to_hub)"
+        )
+
+
 def write_card(args):
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -361,6 +387,8 @@ def main():
                          "\"--max-num-batched-tokens 16384\"")
     ap.add_argument("--retry-errors", action="store_true",
                     help="Re-admit rows whose only record is an error row")
+    ap.add_argument("--private", action="store_true",
+                    help="Require a private Hub output dataset (refuses if the repo already exists and is public)")
     args = ap.parse_args()
 
     user_serve_args = shlex.split(args.serve_args)
@@ -381,6 +409,8 @@ def main():
         ap.error("--repair-max-tokens must be larger than --max-tokens")
     if args.window != "auto" and not (args.window.isdigit() and int(args.window) >= 1):
         ap.error("--window must be 'auto' or a number of at least 1")
+    if args.private:
+        ensure_private_dataset(args.output_dataset)
 
     import pyarrow as pa
     from saturate import Auto, Engine, Fixed, dataset_rows, pump
@@ -475,29 +505,46 @@ def main():
 
     output = f"hf://datasets/{args.output_dataset}/data"
     repair_stats = None
-    with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
-        stats = pump(with_ids(rows) if repair_dir else rows, to_request, make_parse(bool(repair_dir)),
-                     endpoint, output, window=window, prepare_workers=workers,
-                     retry_errors=args.retry_errors, schema=schema)
-        print("LIGHTON_OCR3_SATURATE " + stats.to_json(), flush=True)
+    cache_uri = os.environ.get("UV_SCRIPTS_COMPILE_CACHE", "").strip()
+    with contextlib.ExitStack() as stack:
+        if cache_uri:
+            # compile_cache restores compiled kernels and code: point this only at a bucket you trust.
+            try:
+                location = None if cache_uri.lower() in ("1", "true") else cache_uri
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", FutureWarning)
+                    from saturate.labs.compile_cache import compile_cache, default_key
+                    key = default_key("vllm", args.model, image=SERVING["image"])
+                cache = stack.enter_context(
+                    compile_cache(location, engine="vllm", key=key, save=False)
+                )
+                print(f"compile_cache: restore={cache.report.restore} archive={cache.report.archive}",
+                      file=sys.stderr)
+            except Exception as exc:  # fail open: the run works without the cache
+                print(f"compile_cache: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
+            stats = pump(with_ids(rows) if repair_dir else rows, to_request, make_parse(bool(repair_dir)),
+                         endpoint, output, window=window, prepare_workers=workers,
+                         retry_errors=args.retry_errors, schema=schema)
+            print("LIGHTON_OCR3_SATURATE " + stats.to_json(), flush=True)
 
-        if repair_dir and truncated:
-            print(f"repair: re-sending {len(truncated)} pages that hit --max-tokens "
-                  f"with a cap of {args.repair_max_tokens}", file=sys.stderr, flush=True)
+            if repair_dir and truncated:
+                print(f"repair: re-sending {len(truncated)} pages that hit --max-tokens "
+                      f"with a cap of {args.repair_max_tokens}", file=sys.stderr, flush=True)
 
-            def repair_rows():
-                for row_id, path in truncated:
-                    with open(path, "rb") as handle:
-                        yield row_id, {"png": handle.read()}
+                def repair_rows():
+                    for row_id, path in truncated:
+                        with open(path, "rb") as handle:
+                            yield row_id, {"png": handle.read()}
 
-            def repair_request(row):
-                return chat_request(args.model, row["png"], args.mode, args.repair_max_tokens,
-                                    SERVING["repair_temperature"], args.top_p)
+                def repair_request(row):
+                    return chat_request(args.model, row["png"], args.mode, args.repair_max_tokens,
+                                        SERVING["repair_temperature"], args.top_p)
 
-            repair_stats = pump(repair_rows(), repair_request, make_parse(False), endpoint,
-                                f"hf://datasets/{args.output_dataset}/repair", window=window,
-                                retry_errors=args.retry_errors, schema=schema)
-            print("LIGHTON_OCR3_SATURATE_REPAIR " + repair_stats.to_json(), flush=True)
+                repair_stats = pump(repair_rows(), repair_request, make_parse(False), endpoint,
+                                    f"hf://datasets/{args.output_dataset}/repair", window=window,
+                                    retry_errors=args.retry_errors, schema=schema)
+                print("LIGHTON_OCR3_SATURATE_REPAIR " + repair_stats.to_json(), flush=True)
 
     write_card(args)
     print(f"https://huggingface.co/datasets/{args.output_dataset} "

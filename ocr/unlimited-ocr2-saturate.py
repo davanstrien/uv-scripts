@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "pillow>=10",
 #     "pymupdf>=1.24",
 # ]
@@ -378,6 +378,44 @@ def find_server_python(candidates) -> str:
     )
 
 
+def ensure_private_output(output: str, is_repo_id: bool) -> None:
+    """Fail closed unless the Hub output target is missing or already private.
+
+    Missing dataset repos and buckets are created private by the sink; create_repo /
+    create_bucket ignore private=True for an existing target, so refuse public ones.
+    """
+    kind = target = None
+    if is_repo_id:
+        kind, target = "dataset", output
+    elif output.startswith("hf://datasets/"):
+        parts = output[len("hf://datasets/"):].split("/")
+        if len(parts) >= 2 and all(parts[:2]):
+            kind, target = "dataset", f"{parts[0]}/{parts[1]}"
+    elif output.startswith("hf://buckets/"):
+        parts = output[len("hf://buckets/"):].split("/")
+        if len(parts) >= 2 and all(parts[:2]):
+            kind, target = "bucket", f"{parts[0]}/{parts[1]}"
+    if kind is None:
+        sys.exit(f"refusing --private: {output!r} is not a Hub dataset or bucket output")
+
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    if kind == "dataset":
+        try:
+            info = api.dataset_info(target)
+        except RepositoryNotFoundError:
+            return  # missing: the sink creates it private
+    else:
+        try:
+            info = api.bucket_info(target)
+        except BucketNotFoundError:
+            return  # missing: the sink creates it private
+    if info.private is not True:
+        sys.exit(f"refusing --private: {kind} {target!r} exists and is not private")
+
+
 def write_card(args):
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -446,6 +484,8 @@ def main():
                     help="Use a running server (e.g. a Jobs --expose URL + /v1) instead of booting one")
     ap.add_argument("--server-python", nargs="+", default=["/opt/sglang/bin/python3", "/usr/bin/python3"],
                     help="Fallback Pythons to try after PATH (the one with sglang wins)")
+    ap.add_argument("--private", action="store_true",
+                    help="Require a private Hub output dataset or bucket (refuses existing public outputs and local paths)")
     args = ap.parse_args()
     if args.max_side is None:
         # Payload matters as much as pixels: 32 concurrent 16-page bodies at 1600 px
@@ -491,7 +531,7 @@ def main():
         return body
 
     def parse(row, body):
-        raw = body["choices"][0]["message"]["content"]
+        raw = body["choices"][0]["message"]["content"] or ""
         raw_pages = raw.split("<PAGE>")[1:] if "<PAGE>" in raw else [raw]
         finish = body["choices"][0].get("finish_reason")
         # Decoding is greedy, so a truncated or page-misaligned window comes back the same
@@ -523,7 +563,7 @@ def main():
         }
 
     def parse_repair(row, body):
-        raw = body["choices"][0]["message"]["content"]
+        raw = body["choices"][0]["message"]["content"] or ""
         finish = body["choices"][0].get("finish_reason")
         pages = raw.split("<PAGE>")[1:]
         page_raw = pages[0] if pages else raw
@@ -554,6 +594,8 @@ def main():
     # so it never mixes the two); never a path outside the output repo or bucket.
     repairs_out = re.sub(r"/data/?$", "/repairs", output) if re.search(r"/data/?$", output) \
         else output.rstrip("/") + "/repairs"
+    if args.private:
+        ensure_private_output(args.output, bool(is_repo_id))
     # One window is minutes of decode, and Auto widens only on completed-request
     # evidence, so it ramps slowly from a small start. Start near the measured
     # headroom (a100-large: 8 x 32-page windows used ~25% of KV) and flush often,
