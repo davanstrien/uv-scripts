@@ -2,7 +2,7 @@
 """Deterministic recipe validator for `uv-scripts` HF Jobs recipes.
 
 Rules:
-  UVJ001 [error/warn] PEP 723 & `[tool.hf-jobs]` schema (valid flavor, keys, types, `scheduling-timeout` on scarce GPUs)
+  UVJ001 [error/warn] PEP 723 & `[tool.hf-jobs]` schema (exact `hf` v2.7.0 keys, value types, and valid flavors)
   UVJ002 [error/warn] `[tool.hf-jobs].image` nonempty string; prefer `cr.hf.co/vllm/vllm` over `vllm/vllm-openai`
   UVJ003 [error]      CLI flag collides with `hf jobs uv run` (`hf` CLI v2.7.0)
   UVJ005 [warn]       No bounded smoke-run flag (`--max-samples`, `--limit`, `--max-files`, `--max-minutes`, `--sample`, `--max-videos`, ...)
@@ -85,41 +85,11 @@ VALID_FLAVORS = frozenset(
     }
 )
 
-LOW_AVAILABILITY_FLAVORS = frozenset(
-    {
-        "a100-large",
-        "a100x4",
-        "a100x8",
-        "h200",
-        "h200x2",
-        "h200x4",
-        "h200x8",
-        "rtx-pro-6000",
-        "rtx-pro-6000x2",
-        "rtx-pro-6000x4",
-        "rtx-pro-6000x8",
-        "b200",
-        "b200x2",
-        "b200x4",
-        "b200x8",
-    }
-)
-
-VALID_HF_JOBS_KEYS = frozenset(
-    {
-        "flavor",
-        "image",
-        "timeout",
-        "scheduling-timeout",
-        "secrets",
-        "env",
-        "volumes",
-        "python",
-        "labels",
-        "namespace",
-        "expose-public",
-    }
-)
+# Verified against `huggingface_hub.cli._uv_script_header.UvScriptHeader` in `hf` CLI v2.7.0.
+HF_JOBS_STR_KEYS = frozenset({"image", "flavor", "python", "name", "namespace", "network_group"})
+HF_JOBS_STR_LIST_KEYS = frozenset({"secrets", "volumes", "network_aliases"})
+HF_JOBS_STR_TABLE_KEYS = frozenset({"env", "labels"})
+VALID_HF_JOBS_KEYS = HF_JOBS_STR_KEYS | HF_JOBS_STR_LIST_KEYS | HF_JOBS_STR_TABLE_KEYS | frozenset({"timeout"})
 
 # Verified against `hf jobs uv run --help` on huggingface_hub / hf CLI v2.7.0.
 HF_UV_RESERVED_FLAGS = frozenset(
@@ -226,26 +196,50 @@ def lint_parsed(
     hf_jobs = hdr.hf_jobs
     hline = hdr.block_start_line
 
-    # UVJ001: `[tool.hf-jobs]` schema
+    # UVJ001: `[tool.hf-jobs]` schema (matches `huggingface_hub.cli._uv_script_header.UvScriptHeader`)
     if not hf_jobs and not parsed.is_local_launcher:
         _emit(diags, parsed, line=hline, code="UVJ001", severity="warn", message="missing `[tool.hf-jobs]` launch defaults table")
     elif hf_jobs:
         unknown = sorted(k for k in hf_jobs if k not in VALID_HF_JOBS_KEYS)
         if unknown:
             _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"unknown `[tool.hf-jobs]` key(s): {', '.join(unknown)}")
-        flavor = hf_jobs.get("flavor")
-        if flavor is not None:
-            if not isinstance(flavor, str) or flavor not in VALID_FLAVORS:
-                _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"invalid `[tool.hf-jobs].flavor` = {flavor!r}")
-            elif flavor in LOW_AVAILABILITY_FLAVORS and "scheduling-timeout" not in hf_jobs:
+        for k in sorted(HF_JOBS_STR_KEYS - {"image", "flavor"}):
+            if k in hf_jobs and not isinstance(hf_jobs[k], str):
+                _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"`[tool.hf-jobs].{k}` must be a string")
+        if "timeout" in hf_jobs:
+            tval = hf_jobs["timeout"]
+            if isinstance(tval, bool) or not isinstance(tval, (str, int)):
                 _emit(
                     diags,
                     parsed,
                     line=hline,
                     code="UVJ001",
-                    severity="warn",
-                    message=f"low-availability flavor {flavor!r} should set `[tool.hf-jobs].scheduling-timeout` (e.g. '30m')",
+                    severity="error",
+                    message="`[tool.hf-jobs].timeout` must be a duration string (e.g. '30m') or integer seconds",
                 )
+        for k in sorted(HF_JOBS_STR_LIST_KEYS):
+            if k in hf_jobs:
+                lval = hf_jobs[k]
+                if k == "secrets" and isinstance(lval, dict):
+                    _emit(
+                        diags,
+                        parsed,
+                        line=hline,
+                        code="UVJ001",
+                        severity="error",
+                        message="`[tool.hf-jobs].secrets` must be a list of secret names (e.g. `[\"HF_TOKEN\"]`), never a table of values",
+                    )
+                elif not isinstance(lval, list) or not all(isinstance(item, str) for item in lval):
+                    _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"`[tool.hf-jobs].{k}` must be a list of strings")
+        for k in sorted(HF_JOBS_STR_TABLE_KEYS):
+            if k in hf_jobs:
+                dval = hf_jobs[k]
+                if not isinstance(dval, dict) or not all(isinstance(v, str) for v in dval.values()):
+                    _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"`[tool.hf-jobs].{k}` must be a table of strings")
+        flavor = hf_jobs.get("flavor")
+        if flavor is not None:
+            if not isinstance(flavor, str) or flavor not in VALID_FLAVORS:
+                _emit(diags, parsed, line=hline, code="UVJ001", severity="error", message=f"invalid `[tool.hf-jobs].flavor` = {flavor!r}")
 
     # UVJ002: nonempty string `image` + prefer `cr.hf.co/vllm/vllm` mirror over Docker Hub
     has_valid_image = False
@@ -381,8 +375,9 @@ def run_typecheck(parsed: ParsedRecipe) -> tuple[list[Diagnostic], dict[str, obj
         except FileNotFoundError:
             _emit(diags, parsed, line=1, code="UVJ009", severity="error", message="`uv` not found on PATH; cannot run `--typecheck`")
             return diags, {"path": rel, "mode": "pep723-uv-sync", "status": "uv-missing"}
-        except subprocess.TimeoutExpired:
-            _emit(diags, parsed, line=1, code="UVJ009", severity="error", message="`uv sync --script` timed out after 180s")
+        except subprocess.TimeoutExpired as exc:
+            cmd_label = " ".join(str(x) for x in exc.cmd[:3]) if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd)
+            _emit(diags, parsed, line=1, code="UVJ009", severity="error", message=f"`{cmd_label}` timed out after {int(exc.timeout)}s")
             return diags, {"path": rel, "mode": "pep723-uv-sync", "status": "timeout"}
 
     try:
@@ -451,6 +446,8 @@ def discover_scripts(targets: list[str], *, root: Path, base: str | None) -> lis
             p = Path(t)
             if not p.is_absolute():
                 p = root / p
+            if not p.exists():
+                raise ValueError(f"path not found: {t}")
             if p.is_dir():
                 out_paths.extend(sorted(p.rglob("*.py")))
             elif p.is_file():

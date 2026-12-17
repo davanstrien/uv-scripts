@@ -20,6 +20,8 @@ on:
       - 'data-processing/**'
       - 'dataset-stats/**'
       - 'jobs-utils/**'
+      - '**/*.py'
+      - '.github/workflows/sync-*.yml'
       - 'maintenance/verifications.jsonl'
       - 'tools/build-catalog.py'
       - 'tools/lint-recipes.py'

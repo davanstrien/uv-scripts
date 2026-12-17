@@ -111,13 +111,19 @@ def f():
             self.assertEqual(payload["errors"], 1)
             self.assertEqual(payload["diagnostics"][0]["code"], "UVJ001")
 
-    def test_invalid_flavor_unknown_key_and_low_avail_scheduling_timeout(self) -> None:
+    def test_invalid_flavor_unknown_key_and_hf_jobs_value_types(self) -> None:
         src = """\
 # /// script
 # dependencies = []
 #
 # [tool.hf-jobs]
-# flavor = "h200"
+# flavor = "not-a-flavor"
+# timeout = true
+# python = 312
+# secrets = 42
+# env = false
+# volumes = "hf://buckets/a/b:/in"
+# labels = { ok = 123 }
 # bogus = 1
 # ///
 import argparse
@@ -125,8 +131,49 @@ p = argparse.ArgumentParser()
 p.add_argument("--max-samples", type=int)
 """
         diags, _ = self._lint("ocr/sched.py", src)
-        self.assertTrue(any(d.code == "UVJ001" and d.severity == "error" and "bogus" in d.message for d in diags))
-        self.assertTrue(any(d.code == "UVJ001" and d.severity == "warn" and "scheduling-timeout" in d.message for d in diags))
+        errs = [d.message for d in diags if d.code == "UVJ001" and d.severity == "error"]
+        for needle in ("bogus", "flavor", "timeout", "python", "secrets", "env", "volumes", "labels"):
+            self.assertTrue(any(needle in m for m in errs), f"missing UVJ001 error for {needle}: {errs}")
+
+        # Secrets table (hardcoded values) is explicitly rejected
+        secret_table = """\
+# /// script
+# dependencies = []
+#
+# [tool.hf-jobs]
+# flavor = "cpu-basic"
+# secrets = { HF_TOKEN = "hf_nope" }
+# ///
+import argparse
+p = argparse.ArgumentParser()
+p.add_argument("--max-samples", type=int)
+"""
+        diags_sec, _ = self._lint("ocr/sec.py", secret_table)
+        self.assertTrue(any(d.code == "UVJ001" and "secrets" in d.message and "list" in d.message for d in diags_sec))
+
+        # Integer seconds timeout + valid network/labels/volumes/secrets pass cleanly
+        valid_full = """\
+# /// script
+# dependencies = []
+#
+# [tool.hf-jobs]
+# flavor = "h200"
+# timeout = 3600
+# name = "my-job"
+# namespace = "my-org"
+# network_group = "g1"
+# network_aliases = ["worker"]
+# secrets = ["HF_TOKEN"]
+# volumes = ["hf://buckets/org/b:/mnt:ro"]
+# env = { FOO = "bar" }
+# labels = { team = "ml" }
+# ///
+import argparse
+p = argparse.ArgumentParser()
+p.add_argument("--max-samples", type=int)
+"""
+        diags_ok, _ = self._lint("ocr/full_ok.py", valid_full)
+        self.assertEqual(diags_ok, [])
 
     def test_empty_image_and_dockerhub_vllm_mirror_hint(self) -> None:
         for bad_img in ('""', '"   "'):
@@ -235,8 +282,8 @@ vllm_server("Qwen/Qwen4-35B-A3B-FP8")
         diags, _ = self._lint("ocr/no_img.py", src)
         self.assertTrue(any(d.code == "UVJ007" and d.severity == "error" for d in diags))
 
-    def test_local_launcher_requires_submission_subcommand(self) -> None:
-        # `hf jobs hardware` or `hf jobs uv --help` are NOT launchers
+    def test_local_launcher_requires_submission_subcommand_and_local_only_allowlist(self) -> None:
+        # `hf jobs hardware`, `hf jobs uv --help`, and `hf jobs scheduled --help` are NOT launchers
         non_launcher = """\
 # /// script
 # dependencies = []
@@ -244,19 +291,23 @@ vllm_server("Qwen/Qwen4-35B-A3B-FP8")
 import subprocess
 subprocess.run(["hf", "jobs", "hardware"])
 subprocess.run(["hf", "jobs", "uv", "--help"])
+subprocess.run(["hf", "jobs", "scheduled", "--help"])
 """
         diags, _ = self._lint("ocr/hw.py", non_launcher)
         self.assertTrue(any(d.code == "UVJ001" and "missing `[tool.hf-jobs]`" in d.message for d in diags))
 
-        launcher = """\
-# /// script
-# dependencies = []
-# ///
-import subprocess
-subprocess.run(["hf", "jobs", "uv", "run", "script.py"])
-"""
-        diags_ok, _ = self._lint("ocr/launch.py", launcher)
-        self.assertEqual(diags_ok, [])
+        for cmd in (
+            '["hf", "jobs", "uv", "run", "script.py"]',
+            '["hf", "jobs", "scheduled", "run", "0 * * * *", "python"]',
+            '["hf", "jobs", "scheduled", "uv", "run", "0 * * * *", "script.py"]',
+        ):
+            launcher = f"# /// script\n# dependencies = []\n# ///\nimport subprocess\nsubprocess.run({cmd})\n"
+            diags_ok, _ = self._lint("ocr/launch.py", launcher)
+            self.assertEqual(diags_ok, [])
+
+        # Checked-in local-only utility `build-atlas/atlas-deploy.py` (--name) has zero UVJ003 false positives
+        deploy_diags, _ = lint_recipes.lint_script(ROOT / "build-atlas/atlas-deploy.py", root=ROOT)
+        self.assertEqual(deploy_diags, [])
 
     def test_frozen_script_skipped_by_default_and_checked_with_flag(self) -> None:
         src = """\
@@ -303,6 +354,13 @@ x: int = 1
                 diags, meta = lint_recipes.run_typecheck(parsed)
             self.assertEqual(meta["status"], "python-find-failed")
             self.assertTrue(any(d.code == "UVJ009" for d in diags))
+
+            # Timeout on `uv python find --script` reports the actual command and 30s timeout
+            py_timeout = subprocess.TimeoutExpired(cmd=["uv", "python", "find", "--script", str(p)], timeout=30)
+            with mock.patch("subprocess.run", side_effect=[ok_sync, py_timeout]):
+                diags_to, meta_to = lint_recipes.run_typecheck(parsed)
+            self.assertEqual(meta_to["status"], "timeout")
+            self.assertTrue(any("uv python find" in d.message and "30s" in d.message for d in diags_to))
 
         # Heavy GPU image skips `uv sync --script` and passes `--ignore unresolved-import`
         gpu_py = pure_py.replace('flavor = "cpu-basic"', 'image = "cr.hf.co/vllm/vllm:v0.30.0"\n# flavor = "a10g-small"')
@@ -375,6 +433,8 @@ class GitDiscoveryAndRepoConsistencyTests(unittest.TestCase):
 
     def test_ci_workflow_covers_all_mirrored_recipe_folders(self) -> None:
         wf_text = (ROOT / ".github/workflows/check-run-on-jobs.yml").read_text(encoding="utf-8")
+        self.assertIn("'**/*.py'", wf_text)
+        self.assertIn("'.github/workflows/sync-*.yml'", wf_text)
         sync_folders = {p.stem.removeprefix("sync-") for p in (ROOT / ".github/workflows").glob("sync-*.yml")}
         sync_folders -= recipe_parser.NOT_RECIPE_FOLDERS
         for folder in sorted(sync_folders):
@@ -386,6 +446,7 @@ class GitDiscoveryAndRepoConsistencyTests(unittest.TestCase):
             self.assertEqual(lint_recipes.main(["--base", ""], root=ROOT), 2)
             self.assertEqual(lint_recipes.main(["--changed", "ocr/tesseract-ocr.py"], root=ROOT), 2)
             self.assertEqual(lint_recipes.main(["--base", "nonexistent-ref-xyz"], root=ROOT), 2)
+            self.assertEqual(lint_recipes.main(["ocr/does-not-exist.py"], root=ROOT), 2)
 
         self.assertIn("agent-traces", recipe_parser.NOT_RECIPE_FOLDERS)
 

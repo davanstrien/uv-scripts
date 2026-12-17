@@ -30,6 +30,13 @@ NOT_RECIPE_FOLDERS = frozenset(
     }
 )
 
+# Scripts inside recipe folders that are documented and run locally with plain `uv run` (not `hf jobs uv run`).
+LOCAL_ONLY_SCRIPTS = frozenset(
+    {
+        "build-atlas/atlas-deploy.py",
+    }
+)
+
 PEP723_START_RE = re.compile(r"(?m)^# /// script\s*$")
 PEP723_BLOCK_RE = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)\s*\n(?P<content>(^#(| .*)$\n)*?)^# ///\s*$")
 IGNORE_COMMENT_RE = re.compile(r"uvj:\s*ignore\s*=\s*([A-Za-z0-9_,\s-]+)")
@@ -215,7 +222,7 @@ def _const_str(node: ast.AST) -> str | None:
 
 
 def _is_hf_jobs_submit_cmd(node: ast.AST) -> bool:
-    """True when `node` is a list/tuple command literal invoking `hf jobs run|uv|scheduled`."""
+    """True when `node` is a list/tuple command literal invoking a job submission subcommand."""
     if not isinstance(node, (ast.List, ast.Tuple)) or len(node.elts) < 3:
         return False
     first = _const_str(node.elts[0])
@@ -225,6 +232,10 @@ def _is_hf_jobs_submit_cmd(node: ast.AST) -> bool:
         return False
     if third == "uv":
         return len(node.elts) >= 4 and _const_str(node.elts[3]) == "run"
+    if third == "scheduled":
+        if len(node.elts) >= 4 and _const_str(node.elts[3]) == "run":
+            return True
+        return len(node.elts) >= 5 and _const_str(node.elts[3]) == "uv" and _const_str(node.elts[4]) == "run"
     return True
 
 
@@ -285,6 +296,8 @@ def parse_recipe(path: Path, *, root: Path | None = None) -> ParsedRecipe:
             if cname in ("run_job", "run_uv_job"):
                 parsed.is_local_launcher = True
 
+    if rel in LOCAL_ONLY_SCRIPTS:
+        parsed.is_local_launcher = True
     if parsed.header.hf_jobs:
         parsed.is_local_launcher = False
 
