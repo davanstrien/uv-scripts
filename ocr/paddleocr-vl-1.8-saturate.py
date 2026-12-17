@@ -15,21 +15,29 @@
 Decoupled two-stage PaddleOCR-VL-1.8 batch OCR via saturate (PP-DocLayoutV4 + vLLM).
 
 Companion to `paddleocr-vl-1.8.py` built for large datasets and Storage Buckets:
-- Runs `PP-DocLayoutV4` in a persistent GPU worker (batched at ~22-33 pages/s) and
-  drives all detected region crops through an in-job `vllm serve` instance via
-  `saturate`'s adaptive concurrency (`Auto()`), streaming pages in bounded waves so
-  disk stays flat at any archive size.
-- Measured on 50 dense 1768-1929 Encyclopaedia Britannica pages (745 crops):
+- Runs `PP-DocLayoutV4` in a persistent GPU worker (batched) and drives all detected
+  region crops through an in-job `vllm serve` instance via `saturate`'s adaptive
+  concurrency (`Auto()`), streaming pages to disk in bounded waves (`--wave-size 64`)
+  so RAM and `/tmp` disk stay flat at any archive size.
+- Measured on 50 dense 1768-1929 Encyclopaedia Britannica pages (745 crops, 2026-12-17):
   1.14 pages/s (18.6 crops/s, 7,083 tok/s, ~$0.24/1k pages) on `a10g-small` (+65%
   faster than sequential `paddleocr-vl-1.8.py`), and 2.32 pages/s (40.1 crops/s,
   15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
-- Outputs one row per page with BOTH flat reading text (`markdown`, `search_text` with
-  long-s `ſ` -> `s` normalized) AND full structured `layout_blocks` JSON (pixel bboxes,
-  scores, semantic labels such as `header`, `paragraph_title`, `aside_text`, `footnote`,
-  `table`, `figure_title`, and per-block text).
-- Supports Hub datasets (`org/dataset`) and Bucket/local image globs
-  (`hf://buckets/org/bucket/pages/**/*.jp2`), `--shard rank/world` fan-out, page-level
-  crash-safe resume, and fail-closed `--private`.
+
+Output contract (`data/part-*.parquet` for Hub dataset repos, or `<output>/part-*.parquet`
+for bucket/local URIs): one row per page with schema:
+  `{id, error, markdown, search_text, layout_blocks, n_blocks, model, prompt_tokens, completion_tokens}`
+- `markdown`: body-only Markdown (default omits `header`/`footer`/`number`; keep any with
+  `--keep-labels`).
+- `search_text`: `markdown` with historical long-s `ſ` normalized to `s`.
+- `layout_blocks`: JSON list of `{block_id, label, bbox, score, text, finish_reason}` where
+  `bbox` (`[x0, y0, x1, y1]`) is in the downscaled page's pixel coordinates (`--longest-edge`).
+- `error`: non-null if image decode, layout, or any OCR crop failed on that page. Read with
+  `saturate.read_output` (keeps one row per id, preferring success over an earlier error);
+  `datasets.load_dataset(<output>, data_dir="data")` returns all records including prior
+  error rows after `--retry-errors` (filter `error is None` before joining).
+- Exits nonzero (`1`) if any page failed so automated pipelines catch partial failures;
+  re-run with `--retry-errors` to re-admit failed pages only.
 
 Run on HF Jobs (smoke test first with `--max-samples 10 --private`):
 
@@ -60,6 +68,7 @@ import json
 import math
 import os
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -98,24 +107,46 @@ SERVING: dict[str, Any] = {
     "repetition_penalty": 1.05,
     "longest_edge": 2400,
     "layout_batch_size": 8,
-    "wave_size": 256,
+    "wave_size": 64,
 }
 
 IMAGE_ONLY_LABELS = frozenset({"image", "figure", "seal", "chart"})
 DEFAULT_BODY_IGNORE = frozenset({"header", "footer", "number", "header_image", "footer_image"})
-HUB_URI_PREFIXES = ("hf://datasets/", "hf://buckets/")
 
 # Persistent GPU layout worker running inside the image's /opt/paddle venv.
-# Reads one JSON request line (`{"paths": [...], "batch_size": 8}`) from stdin
-# and writes one JSON response line (`{"predict_s": ..., "pages": [...]}`) to stdout.
+# Duplicates fd 1 into a private protocol stream and redirects fd 1 -> stderr so stray
+# Paddle/C++ logs on stdout can never corrupt or desynchronise the JSON-lines channel.
 _LAYOUT_WORKER_CODE = r"""
-import json, sys, time
+import json, os, sys, time
+
+proto_fd = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+proto = os.fdopen(proto_fd, "w", buffering=1, encoding="utf-8")
+
 from paddlex import create_model
 
-device = sys.argv[1]
-model = create_model(model_name="PP-DocLayoutV4", device=device)
-sys.stdout.write(json.dumps({"ready": True}) + "\n")
-sys.stdout.flush()
+model_name = sys.argv[1]
+device = sys.argv[2]
+model = create_model(model_name=model_name, device=device)
+proto.write(json.dumps({"ready": True}) + "\n")
+proto.flush()
+
+def _extract_boxes(res):
+    raw = res.json if isinstance(res.json, dict) else {}
+    boxes = (raw.get("res") or raw).get("boxes") or []
+    clean = []
+    for idx, b in enumerate(boxes):
+        coord = b.get("coordinate") or b.get("bbox")
+        if coord and len(coord) >= 4:
+            score = float(b.get("score", 1.0)) if b.get("score") is not None else 1.0
+            clean.append({
+                "label": str(b.get("label") or "text").strip().lower(),
+                "bbox": [round(float(x), 1) for x in coord[:4]],
+                "score": round(score, 4),
+                "order": int(b.get("order", idx)) if b.get("order") is not None else idx,
+            })
+    return clean
 
 for line in sys.stdin:
     line = line.strip()
@@ -127,26 +158,27 @@ for line in sys.stdin:
     paths = req["paths"]
     bs = int(req.get("batch_size", 8))
     t0 = time.time()
-    preds = list(model.predict(paths, batch_size=bs))
-    dt = time.time() - t0
     pages_out = []
-    for p, res in zip(paths, preds):
-        raw = res.json if isinstance(res.json, dict) else {}
-        boxes = (raw.get("res") or raw).get("boxes") or []
-        clean = []
-        for idx, b in enumerate(boxes):
-            coord = b.get("coordinate") or b.get("bbox")
-            if coord and len(coord) >= 4:
-                score = float(b.get("score", 1.0)) if b.get("score") is not None else 1.0
-                clean.append({
-                    "label": str(b.get("label") or "text").strip().lower(),
-                    "bbox": [round(float(x), 1) for x in coord[:4]],
-                    "score": round(score, 4),
-                    "order": int(b.get("order", idx)) if b.get("order") is not None else idx,
-                })
-        pages_out.append({"path": p, "boxes": clean})
-    sys.stdout.write(json.dumps({"predict_s": round(dt, 3), "pages": pages_out}) + "\n")
-    sys.stdout.flush()
+    try:
+        preds = list(model.predict(paths, batch_size=bs))
+        if len(preds) != len(paths):
+            raise RuntimeError(f"layout returned {len(preds)} results for {len(paths)} pages")
+        for p, res in zip(paths, preds):
+            pages_out.append({"path": p, "boxes": _extract_boxes(res), "error": None})
+    except Exception:
+        # Per-page fallback so one unreadable image does not fail the whole wave.
+        pages_out = []
+        for p in paths:
+            try:
+                single = list(model.predict([p], batch_size=1))
+                if len(single) != 1:
+                    raise RuntimeError(f"layout returned {len(single)} results for 1 page")
+                pages_out.append({"path": p, "boxes": _extract_boxes(single[0]), "error": None})
+            except Exception as exc:
+                pages_out.append({"path": p, "boxes": [], "error": f"{type(exc).__name__}: {exc}"})
+    dt = time.time() - t0
+    proto.write(json.dumps({"predict_s": round(dt, 3), "pages": pages_out}) + "\n")
+    proto.flush()
 """
 
 
@@ -166,44 +198,23 @@ def _paddle_env() -> dict[str, str]:
     return env
 
 
+def _readline_timeout(stream: Any, timeout_s: float) -> str:
+    ready, _, _ = select.select([stream], [], [], timeout_s)
+    if not ready:
+        raise TimeoutError(f"PP-DocLayoutV4 worker timed out after {int(timeout_s)}s")
+    return stream.readline()
+
+
 class LayoutWorker:
     """Persistent PP-DocLayoutV4 worker in `/opt/paddle/bin/python` so the model loads once."""
 
-    def __init__(self, device: str = "gpu:0") -> None:
+    def __init__(self, model_name: str, device: str = "gpu:0", startup_timeout_s: float = 180.0) -> None:
+        self.model_name = model_name
         self.device = device
+        self.startup_timeout_s = startup_timeout_s
         self.proc: subprocess.Popen[str] | None = None
 
-    def __enter__(self) -> LayoutWorker:
-        if not Path(PADDLE_PYTHON).exists():
-            sys.exit(
-                f"Expected Paddle layout Python at {PADDLE_PYTHON}; run inside {SERVING['image']}"
-            )
-        self.proc = subprocess.Popen(
-            [PADDLE_PYTHON, "-u", "-c", _LAYOUT_WORKER_CODE, self.device],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr,
-            text=True,
-            env=_paddle_env(),
-        )
-        assert self.proc.stdout is not None
-        ready = self.proc.stdout.readline()
-        if not ready or not json.loads(ready).get("ready"):
-            rc = self.proc.poll()
-            raise RuntimeError(f"PP-DocLayoutV4 worker failed to start (exit={rc})")
-        return self
-
-    def predict(self, paths: list[str], batch_size: int) -> dict[str, Any]:
-        assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
-        self.proc.stdin.write(json.dumps({"paths": paths, "batch_size": batch_size}) + "\n")
-        self.proc.stdin.flush()
-        resp = self.proc.stdout.readline()
-        if not resp:
-            rc = self.proc.poll()
-            raise RuntimeError(f"PP-DocLayoutV4 worker exited unexpectedly (exit={rc})")
-        return json.loads(resp)
-
-    def __exit__(self, *args: object) -> None:
+    def _terminate(self) -> None:
         if self.proc is None:
             return
         try:
@@ -215,6 +226,41 @@ class LayoutWorker:
         except Exception:
             self.proc.kill()
             self.proc.wait(timeout=5)
+        finally:
+            self.proc = None
+
+    def __enter__(self) -> LayoutWorker:
+        self.proc = subprocess.Popen(
+            [PADDLE_PYTHON, "-u", "-c", _LAYOUT_WORKER_CODE, self.model_name, self.device],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            text=True,
+            env=_paddle_env(),
+        )
+        try:
+            assert self.proc.stdout is not None
+            ready = _readline_timeout(self.proc.stdout, self.startup_timeout_s)
+            if not ready or not json.loads(ready).get("ready"):
+                rc = self.proc.poll()
+                raise RuntimeError(f"PP-DocLayoutV4 worker failed to start (exit={rc})")
+        except Exception:
+            self._terminate()
+            raise
+        return self
+
+    def predict(self, paths: list[str], batch_size: int, timeout_s: float = 300.0) -> dict[str, Any]:
+        assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write(json.dumps({"paths": paths, "batch_size": batch_size}) + "\n")
+        self.proc.stdin.flush()
+        resp = _readline_timeout(self.proc.stdout, timeout_s)
+        if not resp:
+            rc = self.proc.poll()
+            raise RuntimeError(f"PP-DocLayoutV4 worker exited unexpectedly (exit={rc})")
+        return json.loads(resp)
+
+    def __exit__(self, *args: object) -> None:
+        self._terminate()
 
 
 def is_hub_repo_id(value: str) -> bool:
@@ -299,39 +345,95 @@ def prompt_for_label(label: str) -> str:
 
 
 def to_rgb_pil(value: Any, longest_edge: int) -> Any:
-    from PIL import Image
+    """Decode an image to an EXIF-upright 8-bit RGB PIL Image safely (16-bit, RGBA, large scans)."""
+    from PIL import Image, ImageOps
 
+    Image.MAX_IMAGE_PIXELS = None
+    opened_locally = False
     if isinstance(value, Image.Image):
-        im = value
+        img = value
     elif isinstance(value, dict) and value.get("bytes"):
-        im = Image.open(io.BytesIO(value["bytes"]))
+        img = Image.open(io.BytesIO(value["bytes"]))
+        opened_locally = True
+    elif isinstance(value, dict) and value.get("path"):
+        img = Image.open(value["path"])
+        opened_locally = True
     elif isinstance(value, (bytes, bytearray)):
-        im = Image.open(io.BytesIO(value))
+        img = Image.open(io.BytesIO(value))
+        opened_locally = True
     elif isinstance(value, (str, Path)):
-        im = Image.open(value)
+        img = Image.open(value)
+        opened_locally = True
     else:
         raise ValueError(f"unsupported image value: {type(value)}")
-    im = im.convert("RGB")
-    if longest_edge > 0 and max(im.size) > longest_edge:
-        scale = longest_edge / max(im.size)
-        im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.Resampling.LANCZOS)
-    return im
+
+    try:
+        img = ImageOps.exif_transpose(img)
+        # Preserve 16-bit/float archival scans instead of Pillow's >255 white clamp.
+        if img.mode.startswith("I;16"):
+            img = img.convert("I").point(lambda i: i * (1.0 / 256.0)).convert("L")
+        elif img.mode in ("I", "F"):
+            lo, hi = img.getextrema()
+            if hi > lo:
+                scale = 255.0 / float(hi - lo)
+                offset = -float(lo) * scale
+                img = img.point(lambda i: i * scale + offset).convert("L")
+            else:
+                img = img.convert("L")
+
+        # Composite transparent images onto white instead of dropping alpha onto black.
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(bg, rgba).convert("RGB")
+        else:
+            rgb = img.convert("RGB")
+
+        if longest_edge > 0 and max(rgb.size) > longest_edge:
+            scale = longest_edge / max(rgb.size)
+            rgb = rgb.resize(
+                (max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        return rgb
+    finally:
+        if opened_locally:
+            try:
+                img.close()
+            except Exception:
+                pass
 
 
-def write_card(args: argparse.Namespace) -> None:
-    from huggingface_hub import DatasetCard, DatasetCardData
-
+def build_card_markdown(args: argparse.Namespace, argv: list[str] | None = None) -> str:
     on_jobs = os.environ.get("HF_JOB_ID") is not None
     flavor = os.environ.get("HF_JOB_FLAVOR")
     origin = (
         "Produced on [Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs)"
         + (f" (`{flavor}`)" if flavor else "")
     ) if on_jobs else "Generated"
-    argv = list(sys.argv[1:])
-    if args.output in argv:
-        idx_out = argv.index(args.output, argv.index(args.input) + 1) if args.input in argv else argv.index(args.output)
-        argv[idx_out] = "<output>"
-    command = re.sub(r"hf_[A-Za-z0-9]{20,}", "hf_***", shlex.join(argv))
+    cmd_args = list(sys.argv[1:] if argv is None else argv)
+    if args.output in cmd_args:
+        start_from = cmd_args.index(args.input) + 1 if args.input in cmd_args else 0
+        if args.output in cmd_args[start_from:]:
+            idx_out = cmd_args.index(args.output, start_from)
+            cmd_args[idx_out] = "<output>"
+    command = re.sub(r"hf_[A-Za-z0-9]{20,}", "hf_***", shlex.join(cmd_args))
+    return (
+        f"# {args.output}\n\n"
+        f"{origin} with [`paddleocr-vl-1.8-saturate.py`]({SCRIPT_URL}) from [uv-scripts](https://huggingface.co/uv-scripts).\n\n"
+        f"- **OCR model:** [`{SERVING['model']}`](https://huggingface.co/{SERVING['model']}) (`{SERVING['revision'][:12]}`)\n"
+        f"- **Layout model:** [`{SERVING['layout_model']}`](https://huggingface.co/{SERVING['layout_model']})\n"
+        f"- **Image:** `{SERVING['image']}`\n"
+        f"- **Columns:** `markdown` (body), `search_text` (`ſ` -> `s`), `layout_blocks` (bboxes in `--longest-edge` pixel space)\n\n"
+        f"## Reproduction\n\n"
+        f"```bash\nhf jobs uv run{' --flavor ' + flavor if flavor else ''} {SCRIPT_URL} {command}\n```\n"
+    )
+
+
+def write_card(args: argparse.Namespace) -> None:
+    from huggingface_hub import DatasetCard, DatasetCardData
+
+    on_jobs = os.environ.get("HF_JOB_ID") is not None
     src_ds = [args.input] if is_hub_repo_id(args.input) else None
     data = DatasetCardData(
         tags=["ocr", "document-processing", "paddleocr-vl-1.8", "uv-script", "generated"]
@@ -339,19 +441,20 @@ def write_card(args: argparse.Namespace) -> None:
         task_categories=["image-to-text"],
         source_datasets=src_ds,
     )
-    card = DatasetCard(
-        f"---\n{data.to_yaml()}\n---\n\n"
-        f"# {args.output}\n\n"
-        f"{origin} with [`paddleocr-vl-1.8-saturate.py`]({SCRIPT_URL}) from [uv-scripts](https://huggingface.co/uv-scripts).\n\n"
-        f"Each page row carries flat body `markdown`, long-s normalized `search_text`, and structured `layout_blocks` JSON (`PP-DocLayoutV4` bboxes + semantic labels + text).\n\n"
-        f"```bash\nhf jobs uv run{' --flavor ' + flavor if flavor else ''} {SCRIPT_URL} -- {command}\n```\n"
-    )
-    card.push_to_hub(args.output, token=os.environ.get("HF_TOKEN"))
+    body = build_card_markdown(args)
+    card = DatasetCard(f"---\n{data.to_yaml()}\n---\n\n{body}")
+    try:
+        card.push_to_hub(args.output, token=os.environ.get("HF_TOKEN"))
+    except Exception as exc:
+        print(f"warning: failed to push dataset card to {args.output}: {exc}", file=sys.stderr)
 
 
-def iter_input_pages(args: argparse.Namespace, rank: int, world: int):
-    """Yield `(page_id, raw_image_value)` from a Hub dataset or Bucket/local glob."""
-    from saturate import bucket_rows, dataset_rows, shard_select
+def iter_input_pages(args: argparse.Namespace, rank: int, world: int, done_ids: set[str]):
+    """Yield `(page_id, raw_image_value)` with pre-download sharding and resume skipping."""
+    from saturate import bucket_rows, dataset_rows
+
+    shard_arg = (rank, world) if world > 1 else None
+    seen_ids: set[str] = set()
 
     if is_hub_repo_id(args.input):
         if args.id_column is None:
@@ -367,17 +470,35 @@ def iter_input_pages(args: argparse.Namespace, rank: int, world: int):
             columns=[args.image_column],
             ids=ids,
             limit=args.limit,
+            shard=shard_arg,
         )
-        if world > 1:
-            rows = shard_select(rows, rank=rank, world=world)
         for row_id, row in rows:
-            yield str(row_id), row[args.image_column]
+            pid = str(row_id)
+            if pid in seen_ids:
+                sys.exit(f"duplicate page id {pid!r}; choose a unique --id-column")
+            seen_ids.add(pid)
+            if pid in done_ids:
+                continue
+            yield pid, row[args.image_column]
     else:
-        rows = bucket_rows(args.input, ids="path", limit=args.limit, read=True)
-        if world > 1:
-            rows = shard_select(rows, rank=rank, world=world)
+        skip_set = done_ids if (done_ids and not args.stem_ids) else None
+        rows = bucket_rows(
+            args.input,
+            ids="path",
+            skip=skip_set,
+            limit=args.limit,
+            read=True,
+            shard=shard_arg,
+        )
         for row_id, row in rows:
             pid = Path(str(row_id)).stem if args.stem_ids else str(row_id)
+            if pid in seen_ids:
+                sys.exit(
+                    f"duplicate page id {pid!r} (from {row_id!r}); omit --stem-ids on nested directories"
+                )
+            seen_ids.add(pid)
+            if pid in done_ids:
+                continue
             yield pid, row["bytes"]
 
 
@@ -389,7 +510,7 @@ def main() -> None:
     ap.add_argument("--config", default=None, help="Input dataset config name")
     ap.add_argument("--split", default="train", help="Input dataset split (default: train)")
     ap.add_argument("--id-column", default=None, help="Row id column for Hub dataset inputs (default: split-index)")
-    ap.add_argument("--stem-ids", action="store_true", help="Use filename stem as page id for bucket/file inputs")
+    ap.add_argument("--stem-ids", action="store_true", help="Use filename stem as page id (flat folders only)")
     ap.add_argument("--max-samples", "--limit", dest="limit", type=int, default=None,
                     help="Process only the first N pages (smoke test)")
     ap.add_argument("--shard", type=parse_shard, default=(0, 1), metavar="RANK/WORLD",
@@ -419,8 +540,16 @@ def main() -> None:
         ap.error("--wave-size must be at least 1")
     if args.layout_batch_size < 1:
         ap.error("--layout-batch-size must be at least 1")
+    if args.longest_edge < 0:
+        ap.error("--longest-edge must be 0 or greater")
+    if args.max_window < 2:
+        ap.error("--max-window must be at least 2")
+    if not (1 <= args.max_tokens < SERVING["context"]):
+        ap.error(f"--max-tokens must be between 1 and {SERVING['context'] - 1}")
     if not (0.1 <= args.gpu_memory_utilization <= 0.95):
         ap.error("--gpu-memory-utilization must be between 0.1 and 0.95")
+    if not Path(PADDLE_PYTHON).exists():
+        sys.exit(f"Expected Paddle layout Python at {PADDLE_PYTHON}; run inside {SERVING['image']}")
 
     out_is_repo = is_hub_repo_id(args.output)
     output_uri = f"hf://datasets/{args.output}/data" if out_is_repo else args.output
@@ -496,11 +625,10 @@ def main() -> None:
             "completion_tokens": usage.get("completion_tokens"),
         }
 
-    # Check if there is any pending work before booting GPU servers
-    pending_iter = ((pid, img) for pid, img in iter_input_pages(args, rank, world) if pid not in done_ids)
+    pending_iter = iter_input_pages(args, rank, world, done_ids)
     first_item = next(pending_iter, None)
     if first_item is None:
-        print("All pages already completed; nothing to do.", file=sys.stderr)
+        print("No pending pages to process (empty input/shard or all already completed).", file=sys.stderr)
         return
 
     def chained_pending():
@@ -517,71 +645,85 @@ def main() -> None:
     with contextlib.ExitStack() as stack:
         enter_compile_cache(stack, os.environ.get("UV_SCRIPTS_COMPILE_CACHE", ""), SERVING["model"], SERVING["image"])
         endpoint = stack.enter_context(Engine(SERVING["model"], engine="vllm", extra_args=extra, boot_timeout=600))
-        layout_worker = stack.enter_context(LayoutWorker(device=args.layout_device))
+        layout_worker = stack.enter_context(
+            LayoutWorker(SERVING["layout_model"].split("/")[-1], device=args.layout_device)
+        )
         page_sink = ParquetSink(output_uri, flush_every=args.wave_size, schema=page_schema)
 
         wave_idx = 0
-        wave_buf: list[tuple[str, Any]] = []
+        wave_dir: Path | None = None
+        staged: list[tuple[str, str | None, int, int, str | None]] = []
 
-        def flush_wave(items: list[tuple[str, Any]]) -> None:
-            nonlocal wave_idx, total_pages_ok, total_pages_err, total_crops, total_layout_s, total_ocr_s
+        def open_wave() -> Path:
+            nonlocal wave_idx
             wave_idx += 1
-            wave_dir = Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
-            try:
-                jpg_paths: list[str] = []
-                page_meta: dict[str, tuple[str, int, int]] = {}
-                for idx_i, (pid, raw_img) in enumerate(items):
-                    im = to_rgb_pil(raw_img, args.longest_edge)
-                    jp = wave_dir / f"p{idx_i:05d}.jpg"
-                    im.save(jp, format="JPEG", quality=92)
-                    jpg_paths.append(str(jp))
-                    page_meta[str(jp)] = (pid, im.width, im.height)
+            return Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
 
-                lay = layout_worker.predict(jpg_paths, batch_size=args.layout_batch_size)
-                total_layout_s += float(lay["predict_s"])
+        def flush_wave() -> None:
+            nonlocal wave_dir, staged, total_pages_ok, total_pages_err, total_crops, total_layout_s, total_ocr_s
+            if not staged:
+                return
+            cur_dir = wave_dir
+            cur_items = staged
+            wave_dir = None
+            staged = []
+            try:
+                jpg_paths = [jp for _, jp, _, _, err in cur_items if jp is not None and err is None]
+                page_meta = {jp: (pid, w, h) for pid, jp, w, h, err in cur_items if jp is not None and err is None}
+                page_errors: dict[str, str] = {pid: err for pid, _, _, _, err in cur_items if err is not None}
 
                 crop_rows: list[tuple[str, dict[str, Any]]] = []
                 page_skels: dict[str, list[dict[str, Any]]] = {}
-                for pg in lay["pages"]:
-                    pid, w, h = page_meta[pg["path"]]
-                    boxes = sorted(pg["boxes"], key=lambda b: b["order"])
-                    skel: list[dict[str, Any]] = []
-                    with Image.open(pg["path"]) as im:
-                        rgb = im.convert("RGB")
-                        for b in boxes:
-                            lbl = b["label"]
-                            x0, y0, x1, y1 = b["bbox"]
-                            ix0, iy0 = max(0, int(x0)), max(0, int(y0))
-                            ix1, iy1 = min(w, int(math.ceil(x1))), min(h, int(math.ceil(y1)))
-                            if ix1 - ix0 < 8 or iy1 - iy0 < 6:
-                                continue
-                            bid = len(skel)
-                            skel.append({
-                                "block_id": bid,
-                                "label": lbl,
-                                "bbox": [ix0, iy0, ix1, iy1],
-                                "score": b["score"],
-                                "text": "",
-                                "finish_reason": "",
-                            })
-                            if lbl not in IMAGE_ONLY_LABELS:
-                                buf = io.BytesIO()
-                                rgb.crop((ix0, iy0, ix1, iy1)).save(buf, format="JPEG", quality=90)
-                                crop_rows.append((
-                                    f"{pid}__b{bid:03d}",
-                                    {
-                                        "page_id": pid,
+
+                if jpg_paths:
+                    lay = layout_worker.predict(jpg_paths, batch_size=args.layout_batch_size)
+                    total_layout_s += float(lay["predict_s"])
+                    for pg in lay["pages"]:
+                        pid, w, h = page_meta[pg["path"]]
+                        if pg.get("error"):
+                            page_errors[pid] = f"layout failed: {pg['error']}"
+                            continue
+                        try:
+                            boxes = sorted(pg["boxes"], key=lambda b: b["order"])
+                            skel: list[dict[str, Any]] = []
+                            with Image.open(pg["path"]) as im:
+                                rgb = im.convert("RGB")
+                                for b in boxes:
+                                    lbl = b["label"]
+                                    x0, y0, x1, y1 = b["bbox"]
+                                    ix0, iy0 = max(0, int(x0)), max(0, int(y0))
+                                    ix1, iy1 = min(w, int(math.ceil(x1))), min(h, int(math.ceil(y1)))
+                                    if ix1 - ix0 < 8 or iy1 - iy0 < 6:
+                                        continue
+                                    bid = len(skel)
+                                    skel.append({
                                         "block_id": bid,
-                                        "prompt": prompt_for_label(lbl),
-                                        "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
-                                    },
-                                ))
-                    page_skels[pid] = skel
+                                        "label": lbl,
+                                        "bbox": [ix0, iy0, ix1, iy1],
+                                        "score": b["score"],
+                                        "text": "",
+                                        "finish_reason": "",
+                                    })
+                                    if lbl not in IMAGE_ONLY_LABELS:
+                                        buf = io.BytesIO()
+                                        rgb.crop((ix0, iy0, ix1, iy1)).save(buf, format="JPEG", quality=90)
+                                        crop_rows.append((
+                                            f"{pid}__b{bid:03d}",
+                                            {
+                                                "page_id": pid,
+                                                "block_id": bid,
+                                                "prompt": prompt_for_label(lbl),
+                                                "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                                            },
+                                        ))
+                            page_skels[pid] = skel
+                        except Exception as exc:
+                            page_errors[pid] = f"crop failed: {type(exc).__name__}: {exc}"
 
                 total_crops += len(crop_rows)
                 crop_results: dict[tuple[str, int], dict[str, Any]] = {}
-                if crop_rows:
-                    crop_sink_dir = wave_dir / "crops_out"
+                if crop_rows and cur_dir is not None:
+                    crop_sink_dir = cur_dir / "crops_out"
                     t_c0 = time.monotonic()
                     pump(
                         crop_rows,
@@ -589,7 +731,7 @@ def main() -> None:
                         parse_crop,
                         endpoint,
                         str(crop_sink_dir),
-                        window=Auto(initial=32, max_limit=args.max_window),
+                        window=Auto(initial=min(32, args.max_window), max_limit=args.max_window),
                         prepare_workers=min(8, max(2, cores)),
                         schema=crop_schema,
                     )
@@ -598,7 +740,21 @@ def main() -> None:
                         if rec.get("page_id") is not None and rec.get("block_id") is not None:
                             crop_results[(str(rec["page_id"]), int(rec["block_id"]))] = rec
 
-                for pid, _ in items:
+                for pid, _, _, _, _ in cur_items:
+                    if pid in page_errors:
+                        page_sink.append({
+                            "id": pid,
+                            "error": page_errors[pid],
+                            "markdown": "",
+                            "search_text": "",
+                            "layout_blocks": "[]",
+                            "n_blocks": 0,
+                            "model": SERVING["model"],
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                        })
+                        total_pages_err += 1
+                        continue
                     skel = page_skels.get(pid, [])
                     body_parts: list[str] = []
                     p_tok = 0
@@ -635,17 +791,28 @@ def main() -> None:
                         total_pages_err += 1
                     else:
                         total_pages_ok += 1
-                page_sink.flush()
             finally:
-                shutil.rmtree(wave_dir, ignore_errors=True)
+                page_sink.flush()
+                if cur_dir is not None:
+                    shutil.rmtree(cur_dir, ignore_errors=True)
 
-        for item in chained_pending():
-            wave_buf.append(item)
-            if len(wave_buf) >= args.wave_size:
-                flush_wave(wave_buf)
-                wave_buf = []
-        if wave_buf:
-            flush_wave(wave_buf)
+        try:
+            for pid, raw_img in chained_pending():
+                stage_dir = wave_dir if wave_dir is not None else open_wave()
+                wave_dir = stage_dir
+                try:
+                    im = to_rgb_pil(raw_img, args.longest_edge)
+                    jp = stage_dir / f"p{len(staged):05d}.png"
+                    im.save(jp, format="PNG", compress_level=1)
+                    staged.append((pid, str(jp), im.width, im.height, None))
+                except Exception as exc:
+                    staged.append((pid, None, 0, 0, f"decode failed: {type(exc).__name__}: {exc}"))
+                if len(staged) >= args.wave_size:
+                    flush_wave()
+            flush_wave()
+        finally:
+            if wave_dir is not None:
+                shutil.rmtree(wave_dir, ignore_errors=True)
 
     elapsed_s = time.monotonic() - t_run0
     if out_is_repo and rank == 0 and total_pages_ok > 0:

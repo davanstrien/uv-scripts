@@ -347,7 +347,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertIs(recorded["save"], False)
         self.assertTrue(recorded["exited"])
 
-        # 3. Structural check across all 4 vLLM hero scripts: save=False, Engine/pump outside cache try
+        # 3. Structural check across all vLLM hero scripts: save=False, Engine/pump outside cache try
         vllm_scripts = (
             "ocr/lighton-ocr3-saturate.py",
             "ocr/ovis-ocr2-saturate.py",
@@ -389,6 +389,28 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
                 }
                 self.assertNotIn("Engine", inner_names, f"{rel} wraps Engine inside fail-open compile_cache try!")
                 self.assertNotIn("pump", inner_names, f"{rel} wraps pump inside fail-open compile_cache try!")
+
+    def test_paddle_saturate_helpers_shard_card_and_image_decoder(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_helpers_test")
+        self.assertEqual(paddle_sat.parse_shard("0/4"), (0, 4))
+        self.assertEqual(paddle_sat.parse_shard("3/4"), (3, 4))
+        with self.assertRaises(Exception):
+            paddle_sat.parse_shard("4/4")
+        self.assertEqual(paddle_sat.prompt_for_label("table"), "Table Recognition:")
+        self.assertEqual(paddle_sat.prompt_for_label("display_formula"), "Formula Recognition:")
+        self.assertEqual(paddle_sat.prompt_for_label("paragraph_title"), "OCR:")
+        self.assertEqual(paddle_sat.hub_target("hf://buckets/org/bkt/sub"), ("bucket", "org/bkt"))
+        self.assertEqual(paddle_sat.hub_target("hf://datasets/org/ds/data"), ("dataset", "org/ds"))
+        self.assertIsNone(paddle_sat.hub_target("/tmp/local"))
+
+        # Card redacts HF tokens, replaces only output positional, and omits stray `--` after URL
+        ns = types.SimpleNamespace(input="org/in", output="org/out")
+        md = paddle_sat.build_card_markdown(ns, argv=["org/in", "org/out", "--private", "hf_abcdefghijklmnopqrstuvwxyz"])
+        self.assertIn("## Reproduction", md)
+        self.assertIn("<output>", md)
+        self.assertIn("hf_***", md)
+        self.assertNotIn("hf_abcdefghijklmnopqrstuvwxyz", md)
+        self.assertNotIn("paddleocr-vl-1.8-saturate.py -- ", md)
 
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):
