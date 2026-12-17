@@ -412,6 +412,77 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertNotIn("hf_abcdefghijklmnopqrstuvwxyz", md)
         self.assertNotIn("paddleocr-vl-1.8-saturate.py -- ", md)
 
+    def test_paddle_saturate_corrupt_image_stem_shard_and_unresolved_prior_errors(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_p1_test")
+
+        # 1. Undecoded Hub dataset yields valid / corrupt / valid bytes cleanly without aborting iteration,
+        #    and unresolved prior errors in the shard are counted accurately.
+        class FakeDsImage:
+            def __init__(self, decode: bool = True) -> None:
+                self.decode = decode
+
+        class FakeStream:
+            def __init__(self, rows: list[dict[str, Any]]) -> None:
+                self._rows = rows
+                self.features = {"image": FakeDsImage(decode=True)}
+                self.info = types.SimpleNamespace(config_name="default")
+                self.cast_called_decode_false = False
+
+            def cast_column(self, col: str, feat: FakeDsImage) -> FakeStream:
+                if col == "image" and feat.decode is False:
+                    self.cast_called_decode_false = True
+                return self
+
+            def __iter__(self):
+                return iter(self._rows)
+
+        stream = FakeStream([
+            {"id": "p0", "image": {"bytes": b"VALID_0"}},
+            {"id": "p1", "image": {"bytes": b"CORRUPT_BYTES"}},
+            {"id": "p2", "image": {"bytes": b"VALID_2"}},
+            {"id": "p3", "image": {"bytes": b"PRIOR_ERR"}},
+        ])
+        fake_datasets = types.ModuleType("datasets")
+        setattr(fake_datasets, "Image", FakeDsImage)
+        setattr(fake_datasets, "load_dataset", lambda *a, **kw: stream)
+        fake_sat = types.ModuleType("saturate")
+        setattr(fake_sat, "shard_of", lambda rid, world: 0)
+        setattr(fake_sat, "bucket_rows", lambda *a, **kw: iter(()))
+
+        ns = types.SimpleNamespace(
+            input="org/scans", config=None, split="train", image_column="image",
+            id_column="id", limit=None, stem_ids=False,
+        )
+        unresolved = [0]
+        with mock.patch.dict(sys.modules, {"datasets": fake_datasets, "saturate": fake_sat}):
+            got = list(paddle_sat.iter_input_pages(ns, 0, 1, {"p3"}, {"p3"}, unresolved))
+        self.assertTrue(stream.cast_called_decode_false)
+        self.assertEqual([pid for pid, _ in got], ["p0", "p1", "p2"])
+        self.assertEqual(unresolved[0], 1)
+
+        # 2. `--stem-ids` passes a stem callable into bucket_rows(ids=...) so colliding stems
+        #    (`a/page01.jpg`, `b/page01.png`) land on the SAME shard and raise SystemExit.
+        seen_ids_fn: list[Any] = []
+
+        def fake_bucket_rows(pattern: str, *, ids: Any = "path", skip: Any = None, limit: Any = None, read: bool = True, shard: Any = None):
+            seen_ids_fn.append(ids)
+            paths = ["buckets/org/b/a/page01.jpg", "buckets/org/b/b/page01.png"]
+            for p in paths:
+                rid = ids(p) if callable(ids) else p
+                yield rid, {"path": p, "bytes": b"x"}
+
+        setattr(fake_sat, "bucket_rows", fake_bucket_rows)
+        ns_bkt = types.SimpleNamespace(
+            input="hf://buckets/org/b/**/*.jpg", config=None, split="train", image_column="image",
+            id_column=None, limit=None, stem_ids=True,
+        )
+        with mock.patch.dict(sys.modules, {"saturate": fake_sat}):
+            with self.assertRaises(SystemExit):
+                list(paddle_sat.iter_input_pages(ns_bkt, 0, 4, set(), set(), [0]))
+        self.assertTrue(callable(seen_ids_fn[0]))
+        self.assertEqual(seen_ids_fn[0]("buckets/org/b/a/page01.jpg"), "page01")
+        self.assertEqual(seen_ids_fn[0]("buckets/org/b/b/page01.png"), "page01")
+
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):
     def test_lint_recipes_typecheck_real_pure_python_pep723_script(self) -> None:

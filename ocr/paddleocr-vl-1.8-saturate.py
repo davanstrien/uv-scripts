@@ -452,56 +452,77 @@ def write_card(args: argparse.Namespace) -> None:
         print(f"warning: failed to push dataset card to {args.output}: {exc}", file=sys.stderr)
 
 
-def iter_input_pages(args: argparse.Namespace, rank: int, world: int, done_ids: set[str]):
-    """Yield `(page_id, raw_image_value)` with pre-download sharding and resume skipping."""
-    from saturate import bucket_rows, dataset_rows
+def iter_input_pages(
+    args: argparse.Namespace,
+    rank: int,
+    world: int,
+    skip_ids: set[str],
+    prior_err_ids: set[str],
+    unresolved_counter: list[int],
+):
+    """Yield `(page_id, raw_image_value)` with undecoded Hub images, pre-download sharding, and resume skipping.
+
+    Increments `unresolved_counter[0]` for each selected input ID in `prior_err_ids` (skipped without `--retry-errors`).
+    """
+    from saturate import bucket_rows, shard_of
 
     shard_arg = (rank, world) if world > 1 else None
     seen_ids: set[str] = set()
 
     if is_hub_repo_id(args.input):
-        if args.id_column is None:
-            ids: Any = "index"
-        elif args.id_column in ("index", "content"):
-            ids = lambda example: example[args.id_column]  # noqa: E731
-        else:
-            ids = args.id_column
-        rows = dataset_rows(
-            args.input,
-            config=args.config,
-            split=args.split,
-            columns=[args.image_column],
-            ids=ids,
-            limit=args.limit,
-            shard=shard_arg,
-        )
-        for row_id, row in rows:
-            pid = str(row_id)
+        from datasets import Image as DsImage, load_dataset
+
+        ds = load_dataset(args.input, name=args.config, split=args.split, streaming=True)
+        # Keep the image column undecoded so corrupt image bytes reach our per-page try/except
+        # instead of crashing inside `datasets` iteration and aborting the whole wave.
+        if getattr(ds, "features", None) and args.image_column in ds.features:
+            if isinstance(ds.features[args.image_column], DsImage):
+                ds = ds.cast_column(args.image_column, DsImage(decode=False))
+        cfg_name = args.config or getattr(getattr(ds, "info", None), "config_name", None) or "default"
+        prefix = f"{args.input}:{cfg_name}:{args.split}"
+        for idx, example in enumerate(ds):
+            if args.limit is not None and idx >= args.limit:
+                break
+            if args.id_column is None:
+                pid = f"{prefix}:{idx:09d}"
+            else:
+                raw_id = example[args.id_column]
+                if raw_id is None or str(raw_id) == "":
+                    sys.exit(f"empty id in --id-column {args.id_column!r} at row {idx}")
+                pid = str(raw_id)
+            if world > 1 and shard_of(pid, world) != rank:
+                continue
             if pid in seen_ids:
                 sys.exit(f"duplicate page id {pid!r}; choose a unique --id-column")
             seen_ids.add(pid)
-            if pid in done_ids:
+            if pid in prior_err_ids:
+                unresolved_counter[0] += 1
+            if pid in skip_ids:
                 continue
-            yield pid, row[args.image_column]
+            yield pid, example[args.image_column]
     else:
-        skip_set = done_ids if (done_ids and not args.stem_ids) else None
+        bucket_ids: Any = (lambda p: Path(p).stem) if args.stem_ids else "path"
+        if prior_err_ids:
+            for rid, _ in bucket_rows(
+                args.input, ids=bucket_ids, limit=args.limit, read=False, shard=shard_arg
+            ):
+                if str(rid) in prior_err_ids:
+                    unresolved_counter[0] += 1
         rows = bucket_rows(
             args.input,
-            ids="path",
-            skip=skip_set,
+            ids=bucket_ids,
+            skip=skip_ids or None,
             limit=args.limit,
             read=True,
             shard=shard_arg,
         )
         for row_id, row in rows:
-            pid = Path(str(row_id)).stem if args.stem_ids else str(row_id)
+            pid = str(row_id)
             if pid in seen_ids:
                 sys.exit(
-                    f"duplicate page id {pid!r} (from {row_id!r}); omit --stem-ids on nested directories"
+                    f"duplicate page id {pid!r} (from {row.get('path')!r}); omit --stem-ids on nested directories"
                 )
             seen_ids.add(pid)
-            if pid in done_ids:
-                continue
             yield pid, row["bytes"]
 
 
@@ -564,9 +585,14 @@ def main() -> None:
     from saturate import Auto, Engine, ParquetSink, existing_ids, pump, read_output
 
     body_ignore = DEFAULT_BODY_IGNORE - set(args.keep_labels)
-    done_ids = existing_ids(output_uri, retry_errors=args.retry_errors)
-    if done_ids:
-        print(f"resume: skipping {len(done_ids)} already completed page(s) in {output_uri}", file=sys.stderr)
+    done_ok_ids = existing_ids(output_uri, retry_errors=True)
+    skip_ids = existing_ids(output_uri, retry_errors=args.retry_errors)
+    prior_err_ids = skip_ids - done_ok_ids
+    if skip_ids:
+        print(
+            f"resume: skipping {len(done_ok_ids)} succeeded and {len(prior_err_ids)} prior error page(s) in {output_uri}",
+            file=sys.stderr,
+        )
 
     rank, world = args.shard
     page_schema = pa.schema([
@@ -631,9 +657,18 @@ def main() -> None:
             "completion_tokens": usage.get("completion_tokens"),
         }
 
-    pending_iter = iter_input_pages(args, rank, world, done_ids)
+    unresolved_prior_counter = [0]
+    pending_iter = iter_input_pages(args, rank, world, skip_ids, prior_err_ids, unresolved_prior_counter)
     first_item = next(pending_iter, None)
     if first_item is None:
+        unresolved_prior = unresolved_prior_counter[0]
+        if unresolved_prior:
+            print(
+                f"No pending pages, but {unresolved_prior} page(s) in this input/shard have unresolved prior errors "
+                "(re-run with --retry-errors).",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         print("No pending pages to process (empty input/shard or all already completed).", file=sys.stderr)
         return
 
@@ -843,10 +878,12 @@ def main() -> None:
     if out_is_repo and rank == 0 and total_pages_ok > 0:
         write_card(args)
 
+    unresolved_prior = unresolved_prior_counter[0]
     summary = {
         "pages_ok": total_pages_ok,
         "pages_failed": total_pages_err,
-        "pages_skipped_prior": len(done_ids),
+        "pages_skipped_prior": len(skip_ids),
+        "unresolved_prior_errors": unresolved_prior,
         "zero_block_pages": total_zero_block_pages,
         "total_crops": total_crops,
         "truncated_crops": total_truncated_crops,
@@ -858,7 +895,7 @@ def main() -> None:
         "wall_pg_s": round(total_pages_ok / max(0.01, elapsed_s), 2),
     }
     print("PADDLEOCR_VL_18_SATURATE " + json.dumps(summary), flush=True)
-    if total_pages_err:
+    if total_pages_err or unresolved_prior:
         sys.exit(1)
 
 
