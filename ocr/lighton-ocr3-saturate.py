@@ -327,6 +327,27 @@ def ensure_private_dataset(repo_id: str) -> None:
         )
 
 
+def enter_compile_cache(stack: contextlib.ExitStack, cache_uri: str, model: str, image: str) -> None:
+    """Opt-in read-only vLLM compile_cache restore; fails open on setup/restore errors."""
+    cache_uri = cache_uri.strip()
+    if not cache_uri:
+        return
+    # compile_cache restores compiled kernels and code: point this only at a bucket you trust.
+    try:
+        location = None if cache_uri.lower() in ("1", "true") else cache_uri
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)
+            from saturate.labs.compile_cache import compile_cache, default_key
+            key = default_key("vllm", model, image=image)
+        cache = stack.enter_context(
+            compile_cache(location, engine="vllm", key=key, save=False)
+        )
+        print(f"compile_cache: restore={cache.report.restore} archive={cache.report.archive}",
+              file=sys.stderr)
+    except Exception as exc:  # fail open: the run works without the cache
+        print(f"compile_cache: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
 def write_card(args):
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -510,23 +531,8 @@ def main():
 
     output = f"hf://datasets/{args.output_dataset}/data"
     repair_stats = None
-    cache_uri = os.environ.get("UV_SCRIPTS_COMPILE_CACHE", "").strip()
     with contextlib.ExitStack() as stack:
-        if cache_uri:
-            # compile_cache restores compiled kernels and code: point this only at a bucket you trust.
-            try:
-                location = None if cache_uri.lower() in ("1", "true") else cache_uri
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", FutureWarning)
-                    from saturate.labs.compile_cache import compile_cache, default_key
-                    key = default_key("vllm", args.model, image=SERVING["image"])
-                cache = stack.enter_context(
-                    compile_cache(location, engine="vllm", key=key, save=False)
-                )
-                print(f"compile_cache: restore={cache.report.restore} archive={cache.report.archive}",
-                      file=sys.stderr)
-            except Exception as exc:  # fail open: the run works without the cache
-                print(f"compile_cache: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        enter_compile_cache(stack, os.environ.get("UV_SCRIPTS_COMPILE_CACHE", ""), args.model, SERVING["image"])
         with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
             stats = pump(with_ids(rows) if repair_dir else rows, to_request, make_parse(bool(repair_dir)),
                          endpoint, output, window=window, prepare_workers=workers,

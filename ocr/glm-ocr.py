@@ -116,6 +116,42 @@ def ensure_private_dataset(repo_id: str, token: Optional[str]) -> None:
         )
 
 
+def push_dataset_card(
+    output_dataset: str,
+    card_content: str,
+    *,
+    token: str | None,
+    commit_info: object | None = None,
+    create_pr: bool = False,
+) -> None:
+    """Push the dataset card onto the same PR revision while preserving `configs`/`dataset_info`."""
+    from huggingface_hub import DatasetCard, hf_hub_download
+
+    revision = getattr(commit_info, "pr_revision", None) if create_pr else None
+    card = DatasetCard(card_content)
+    # Keep the configs/dataset_info metadata push_to_hub just wrote, or named configs (--config) stop loading.
+    try:
+        pushed = DatasetCard.load(
+            hf_hub_download(
+                output_dataset,
+                "README.md",
+                repo_type="dataset",
+                revision=revision,
+                token=token,
+            )
+        )
+        for key in ("configs", "dataset_info"):
+            if pushed.data.get(key) is not None:
+                card.data[key] = pushed.data[key]
+    except Exception as exc:
+        logger.warning(f"Could not read generated README.md metadata from {output_dataset}@{revision}: {exc}")
+
+    if revision:
+        card.push_to_hub(output_dataset, token=token, revision=revision)
+    else:
+        card.push_to_hub(output_dataset, token=token, create_pr=create_pr)
+
+
 def ensure_output_columns_free(dataset, columns, overwrite=False):
     """Fail fast if an output column would collide with an existing input column.
 
@@ -511,12 +547,13 @@ def main(
         split=split,
     )
 
-    card = DatasetCard(card_content)
-    pr_revision = getattr(commit_info, "pr_revision", None) if create_pr else None
-    if pr_revision:
-        card.push_to_hub(output_dataset, token=HF_TOKEN, revision=pr_revision)
-    else:
-        card.push_to_hub(output_dataset, token=HF_TOKEN, create_pr=create_pr)
+    push_dataset_card(
+        output_dataset,
+        card_content,
+        token=HF_TOKEN,
+        commit_info=commit_info,
+        create_pr=create_pr,
+    )
 
     logger.info("Done! GLM-OCR processing complete.")
     logger.info(

@@ -136,10 +136,10 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         cohere = _load_script("transcription/cohere-transcribe-2-saturate.py", "cohere_sat_test")
         qwen = _load_script("video/qwen38-caption.py", "qwen38_cap_test")
 
-        # Qwen config_tag keeps legacy hash for default max_model_len (131072) and changes on override
+        # Qwen build_config_tag keeps legacy hash for default max_model_len and changes on override
         legacy = qwen.config_tag(model=qwen.MODEL, prompt="p", timestamps=False, thinking=False)
-        override = qwen.config_tag(model=qwen.MODEL, prompt="p", timestamps=False, thinking=False, max_model_len=65536)
-        self.assertNotEqual(legacy, override)
+        self.assertEqual(qwen.build_config_tag("p", False, False, qwen.DEFAULT_MAX_MODEL_LEN), legacy)
+        self.assertNotEqual(qwen.build_config_tag("p", False, False, 65536), legacy)
 
         state: dict[str, Any] = {"datasets": {"org/pub": False, "org/gated": "gated"}, "buckets": {}}
         created: list[str] = []
@@ -162,7 +162,10 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
 
             def create_repo(self, repo: str, *, repo_type: str, private: bool, exist_ok: bool) -> None:
                 created.append(f"ds:{repo}")
-                state["datasets"].setdefault(repo, private)
+                if repo == "org/raced-public":
+                    state["datasets"][repo] = False  # concurrent public creation beat us
+                else:
+                    state["datasets"].setdefault(repo, private)
 
             def bucket_info(self, bucket: str) -> FakeInfo:
                 v = state["buckets"].get(bucket)
@@ -194,11 +197,139 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 qwen.ensure_private_output("org/bare-is-local")
 
-    def test_compile_cache_setup_failure_fails_open_while_engine_error_propagates(self) -> None:
-        """Verify the ExitStack compile_cache pattern in all 4 vLLM hero scripts fails open on cache error
-        without swallowing Engine/pump exceptions, and passes save=False."""
-        import ast
+            # Post-creation race: missing at initial check, then concurrent public creation makes
+            # create_repo(exist_ok=True) a no-op -> re-fetch MUST fail closed!
+            with self.assertRaises(SystemExit):
+                lighton.ensure_private_dataset("org/raced-public")
 
+    def test_glm_push_dataset_card_preserves_configs_and_dataset_info_on_pr_revision(self) -> None:
+        pushed_calls: list[dict[str, Any]] = []
+
+        class FakeCard:
+            def __init__(self, content: str) -> None:
+                self.content = content
+                self.data: dict[str, Any] = {"tags": ["glm-ocr"]}
+
+            @classmethod
+            def load(cls, path: str) -> FakeCard:
+                c = cls("pushed")
+                c.data = {
+                    "configs": [{"config_name": "glm", "data_files": [{"split": "train", "path": "glm/train-*"}]}],
+                    "dataset_info": {"features": [{"name": "markdown", "dtype": "string"}]},
+                }
+                return c
+
+            def push_to_hub(self, repo_id: str, *, token: str | None = None, revision: str | None = None, create_pr: bool = False) -> None:
+                pushed_calls.append(
+                    {"repo_id": repo_id, "revision": revision, "create_pr": create_pr, "data": dict(self.data)}
+                )
+
+        dl_revisions: list[str | None] = []
+
+        def fake_download(repo_id: str, filename: str, *, repo_type: str, revision: str | None = None, token: str | None = None) -> str:
+            dl_revisions.append(revision)
+            return "/tmp/fake-readme.md"
+
+        fake_hub = types.ModuleType("huggingface_hub")
+        setattr(fake_hub, "DatasetCard", FakeCard)
+        setattr(fake_hub, "hf_hub_download", fake_download)
+        setattr(fake_hub, "login", lambda *a, **kw: None)
+        fake_datasets = types.ModuleType("datasets")
+        setattr(fake_datasets, "load_dataset", lambda *a, **kw: None)
+        fake_pil = types.ModuleType("PIL")
+        fake_pil_img = types.ModuleType("PIL.Image")
+        setattr(fake_pil, "Image", fake_pil_img)
+        fake_toolz = types.ModuleType("toolz")
+        setattr(fake_toolz, "partition_all", lambda *a: [])
+        fake_vllm = types.ModuleType("vllm")
+        setattr(fake_vllm, "LLM", object)
+        setattr(fake_vllm, "SamplingParams", object)
+        stub_mods = {
+            "torch": types.ModuleType("torch"),
+            "datasets": fake_datasets,
+            "huggingface_hub": fake_hub,
+            "PIL": fake_pil,
+            "PIL.Image": fake_pil_img,
+            "toolz": fake_toolz,
+            "toolz.itertoolz": types.SimpleNamespace(partition_all=lambda *a: []),
+            "vllm": fake_vllm,
+        }
+        commit_info = types.SimpleNamespace(pr_revision="refs/pr/42")
+
+        with mock.patch.dict(sys.modules, stub_mods):
+            glm = _load_script("ocr/glm-ocr.py", "glm_ocr_card_test")
+            glm.push_dataset_card(
+                "org/bench",
+                "---\ntags:\n- glm-ocr\n---\n# Card",
+                token="t",
+                commit_info=commit_info,
+                create_pr=True,
+            )
+
+        self.assertEqual(dl_revisions, ["refs/pr/42"])
+        self.assertEqual(len(pushed_calls), 1)
+        self.assertEqual(pushed_calls[0]["revision"], "refs/pr/42")
+        self.assertFalse(pushed_calls[0]["create_pr"])
+        self.assertIn("configs", pushed_calls[0]["data"])
+        self.assertIn("dataset_info", pushed_calls[0]["data"])
+
+    def test_compile_cache_runtime_fail_open_and_engine_error_propagation(self) -> None:
+        """Runtime test of enter_compile_cache + AST check across all 4 vLLM scripts."""
+        import ast
+        import contextlib
+
+        lighton = _load_script("ocr/lighton-ocr3-saturate.py", "lighton_cc_runtime_test")
+
+        # 1. Cache entry failure fails open, and an error in the Engine/body still propagates
+        class ExplodingCache:
+            def __enter__(self) -> ExplodingCache:
+                raise RuntimeError("cache bucket offline")
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+        fake_cc = types.ModuleType("saturate.labs.compile_cache")
+        setattr(fake_cc, "default_key", lambda *a, **kw: "vllm/model/key")
+        setattr(fake_cc, "compile_cache", lambda *a, **kw: ExplodingCache())
+        fake_labs = types.ModuleType("saturate.labs")
+        fake_sat = types.ModuleType("saturate")
+        with mock.patch.dict(
+            sys.modules,
+            {"saturate": fake_sat, "saturate.labs": fake_labs, "saturate.labs.compile_cache": fake_cc},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "engine boom"):
+                with contextlib.ExitStack() as stack:
+                    lighton.enter_compile_cache(stack, "hf://buckets/org/cc", "m", "img:1")
+                    raise RuntimeError("engine boom")
+
+        # 2. Successful cache restore passes save=False and still lets body errors propagate cleanly
+        recorded: dict[str, Any] = {}
+
+        class GoodCache:
+            def __init__(self, location: Any, *, engine: str, key: str, save: bool) -> None:
+                recorded.update({"location": location, "engine": engine, "key": key, "save": save, "exited": False})
+                self.report = types.SimpleNamespace(restore="restored", archive="hf://buckets/org/cc/k.tar")
+
+            def __enter__(self) -> GoodCache:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                recorded["exited"] = True
+                return False
+
+        setattr(fake_cc, "compile_cache", GoodCache)
+        with mock.patch.dict(
+            sys.modules,
+            {"saturate": fake_sat, "saturate.labs": fake_labs, "saturate.labs.compile_cache": fake_cc},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pump boom"):
+                with contextlib.ExitStack() as stack:
+                    lighton.enter_compile_cache(stack, "hf://buckets/org/cc", "m", "img:1")
+                    raise RuntimeError("pump boom")
+        self.assertIs(recorded["save"], False)
+        self.assertTrue(recorded["exited"])
+
+        # 3. Structural check across all 4 vLLM hero scripts: save=False, Engine/pump outside cache try
         vllm_scripts = (
             "ocr/lighton-ocr3-saturate.py",
             "transcription/cohere-transcribe-2-saturate.py",
@@ -209,8 +340,6 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             with self.subTest(script=rel):
                 src = (ROOT / rel).read_text(encoding="utf-8")
                 tree = ast.parse(src, filename=rel)
-                # Confirm `compile_cache(..., save=False)` is called inside a try/except,
-                # and `with Engine(...)` is NOT inside that same try body.
                 cc_tries = []
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Try):
@@ -232,7 +361,6 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
                         save_kws and isinstance(save_kws[0].value, ast.Constant) and save_kws[0].value.value is False,
                         f"{rel} must pass save=False to compile_cache",
                     )
-                # Engine(...) / pump(...) MUST NOT live inside the fail-open try body
                 inner_names = {
                     n.func.id
                     for n in ast.walk(ast.Module(body=try_node.body, type_ignores=[]))

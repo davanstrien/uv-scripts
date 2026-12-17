@@ -172,6 +172,22 @@ def ensure_private_output(output: str) -> None:
             )
 
 
+DEFAULT_MAX_MODEL_LEN = 131072
+
+
+def build_config_tag(prompt: str, timestamps: bool, thinking: bool, max_model_len: int) -> str:
+    """Keep the default max_model_len hash backward-compatible; hash overrides separately."""
+    tag_kwargs: dict[str, object] = {
+        "model": MODEL,
+        "prompt": prompt,
+        "timestamps": timestamps,
+        "thinking": thinking,
+    }
+    if max_model_len != DEFAULT_MAX_MODEL_LEN:
+        tag_kwargs["max_model_len"] = max_model_len
+    return config_tag(**tag_kwargs)
+
+
 def parse_events(text: str) -> list[dict]:
     return [{"start": to_seconds(a), "end": to_seconds(b), "text": d.strip()}
             for a, b, d in EVENT_LINE.findall(text)]
@@ -216,17 +232,7 @@ def main():
 
     prompt = args.prompt or (TIMESTAMPS_PROMPT if args.timestamps else CAPTION_PROMPT)
     thinking = args.timestamps if args.thinking is None else args.thinking
-    # Keep the default (131072) config tag backward-compatible with existing resume outputs;
-    # only include max_model_len when overridden so custom context runs don't collide.
-    tag_kwargs: dict[str, object] = {
-        "model": MODEL,
-        "prompt": prompt,
-        "timestamps": args.timestamps,
-        "thinking": thinking,
-    }
-    if args.max_model_len != 131072:
-        tag_kwargs["max_model_len"] = args.max_model_len
-    tag = config_tag(**tag_kwargs)
+    tag = build_config_tag(prompt, args.timestamps, thinking, args.max_model_len)
     logger.info("config tag %s (part of every row id; changing the prompt or mode "
                 "re-processes videos instead of reusing old rows)", tag)
 
