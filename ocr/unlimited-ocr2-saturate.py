@@ -88,6 +88,7 @@ import subprocess
 import sys
 import threading
 import types
+from typing import Any
 import zlib
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/unlimited-ocr2-saturate.py"
@@ -111,7 +112,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/unlimited-
 #   same text with 6.7x the image tokens (58k vs 8.7k).
 # - wheel: the URL names a model-repo commit, because Baidu replaces the wheel on
 #   main (dev10 was removed 2026-10-29).
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "baidu/Unlimited-OCR-2",
     "served_name": "Unlimited-OCR-2",
     "image": "lmsysorg/sglang:v0.5.20-cu130",
@@ -716,8 +717,8 @@ def _fix_span_attrs(text):
 def _fix_bare_blocks(text):
     """Add the missing <BLOCK> prefix to bare block declarations (known labels only)."""
     def _repl(m):
-        label = re.match(r'[a-zA-Z_][a-zA-Z_0-9]*', m.group(1)).group(0)
-        if label.lower() not in _BARE_LABELS:
+        lm = re.match(r'[a-zA-Z_][a-zA-Z_0-9]*', m.group(1))
+        if lm is None or lm.group(0).lower() not in _BARE_LABELS:
             return m.group(0)
         return f'<BLOCK>{m.group(1)}'
     text = BARE_BLOCK_RE.sub(_repl, text)

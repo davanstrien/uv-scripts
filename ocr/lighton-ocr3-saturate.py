@@ -120,6 +120,7 @@ import re
 import shlex
 import sys
 import tempfile
+from typing import Any
 import warnings
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-ocr3-saturate.py"
@@ -144,7 +145,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-oc
 #   rtx-pro-6000 10.0 against 9.15, a10g-large 2.74 against 2.49; outputs within the
 #   run-to-run noise. Small flavors (a10g-small 3 cores, l4x1 8) keep one, to leave CPU
 #   for page preparation.
-SERVING = {
+SERVING: dict[str, Any] = {
     "models": ["lightonai/LightOnOCR-3-0.8B", "lightonai/LightOnOCR-3-4B"],
     "image": "vllm/vllm-openai:v0.30.0",
     "context": 18000,
@@ -446,6 +447,7 @@ def main():
     truncated = []
 
     def stash(row_id, image):
+        assert repair_dir is not None
         path = os.path.join(repair_dir, hashlib.sha1(row_id.encode()).hexdigest() + ".png")
         with open(path, "wb") as handle:
             handle.write(page_png(image, args.longest_edge))

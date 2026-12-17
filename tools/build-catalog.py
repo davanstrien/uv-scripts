@@ -358,8 +358,10 @@ def read_arguments(tree):
         if primary in seen:
             continue
         seen.add(primary)
-        required = positional or (isinstance(keywords.get("required"), ast.Constant) and keywords["required"].value is True)
-        if positional and isinstance(keywords.get("nargs"), ast.Constant) and keywords["nargs"].value in ("?", "*"):
+        req_node = keywords.get("required")
+        required = positional or (isinstance(req_node, ast.Constant) and req_node.value is True)
+        nargs_node = keywords.get("nargs")
+        if positional and isinstance(nargs_node, ast.Constant) and nargs_node.value in ("?", "*"):
             required = False
         choices = _const_value(keywords.get("choices"), constants)
         entry = {
@@ -405,7 +407,7 @@ def lines_without_examples(tree):
     for node in ast.walk(tree):
         is_f_string = isinstance(node, ast.JoinedStr)
         is_one_line_string = isinstance(node, ast.Constant) and isinstance(node.value, str) and node.lineno == node.end_lineno
-        if is_f_string or is_one_line_string:
+        if (is_f_string or is_one_line_string) and node.end_lineno is not None:
             skipped.update(range(node.lineno, node.end_lineno + 1))
     return skipped
 

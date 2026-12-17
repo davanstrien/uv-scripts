@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _load_module():
     spec = importlib.util.spec_from_file_location("build_catalog", ROOT / "tools" / "build-catalog.py")
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
