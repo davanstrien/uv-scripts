@@ -122,6 +122,23 @@ def test_io_and_flavor_fallbacks():
     assert by_script["embeddings/generate-embeddings.py"][0]["io"]["input_modality"] == "text"
 
 
+def test_infer_io_skips_leading_double_dash_after_script_url():
+    command = (
+        "hf jobs uv run --flavor a10g-small --max-samples 10 \\\n"
+        "    https://huggingface.co/datasets/uv-scripts/ocr/raw/main/demo.py \\\n"
+        "    -- your-username/input your-username/output --max-samples 10"
+    )
+    arguments = [
+        {"name": "input_dataset", "flags": [], "positional": True, "required": True, "type": "str", "default": None},
+        {"name": "output_dataset", "flags": [], "positional": True, "required": True, "type": "str", "default": None},
+    ]
+    io = bc.infer_io("ocr", "run", "ocr/demo.py", command, arguments)
+    assert io["input_kind"] == "dataset"
+    assert io["input_token"] == "your-username/input"
+    assert io["output_kind"] == "dataset"
+    assert io["output_token"] == "your-username/output"
+
+
 def test_verifications_are_model_aware_and_preserve_commit():
     recipes = bc.load_recipes()
     cohere = {r["models"][0]: r["verification"] for r in recipes if r["script"] == "transcription/cohere-transcribe-2.py"}

@@ -362,7 +362,7 @@ x: int = 1
             self.assertEqual(meta_to["status"], "timeout")
             self.assertTrue(any("uv python find" in d.message and "30s" in d.message for d in diags_to))
 
-        # Heavy GPU image skips `uv sync --script` and passes `--ignore unresolved-import`
+        # Heavy GPU image skips `uv sync --script` and passes `--ignore import-not-found`
         gpu_py = pure_py.replace('flavor = "cpu-basic"', 'image = "cr.hf.co/vllm/vllm:v0.30.0"\n# flavor = "a10g-small"')
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -377,7 +377,7 @@ x: int = 1
             self.assertEqual(diags, [])
             self.assertEqual(meta["mode"], "local-partial-gpu-image")
             self.assertIn("--ignore", m_run.call_args[0][0])
-            self.assertIn("unresolved-import", m_run.call_args[0][0])
+            self.assertIn("import-not-found", m_run.call_args[0][0])
 
     def test_missing_hf_and_uvx_become_diagnostics_and_uvj009_respects_ignore(self) -> None:
         src = """\

@@ -706,6 +706,9 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
             after_url = re.split(r"https://\S+\.py\s*(?:\\\n\s*)?", command, maxsplit=1)
             if len(after_url) == 2:
                 tokens = [t for t in re.split(r"\s+", after_url[1].replace("\\\n", " ").strip()) if t]
+                # Skip an explicit `--` separator before script arguments.
+                if tokens and tokens[0] == "--":
+                    tokens = tokens[1:]
                 if len(tokens) >= 2 and not tokens[1].startswith("-") and not tokens[1].startswith("hf://"):
                     output_token = tokens[1]
                     output_kind = "dataset"
@@ -719,6 +722,9 @@ def infer_io(task, kind, script, command, arguments, modality_override=None):
                 after_url = re.split(r"https://\S+\.py\s*(?:\\\n\s*)?", command, maxsplit=1)
                 if len(after_url) == 2:
                     tokens = [t for t in re.split(r"\s+", after_url[1].replace("\\\n", " ").strip()) if t]
+                    # Skip an explicit `--` separator before script arguments.
+                    if tokens and tokens[0] == "--":
+                        tokens = tokens[1:]
                     if tokens and not tokens[0].startswith("-") and tokens[0] not in ("publish", "/input", "/in"):
                         input_kind = "dataset"
                         input_token = tokens[0]
@@ -1328,7 +1334,7 @@ Each recipe is one script, run from its URL with `hf jobs uv run`. There is noth
 
 ## Set up
 
-- Check `hf version` (needs 1.32+; 2.6.0+ recommended for hardware availability, `--scheduling-timeout`, and `hf billing credits`). If missing: `curl -LsSf https://hf.co/cli/install.sh | bash`, then `hf auth login`.
+- Check `hf version` (needs 1.32+; 2.7.0+ recommended for hardware availability, `--scheduling-timeout`, and `hf billing credits`). If missing: `curl -LsSf https://hf.co/cli/install.sh | bash`, then `hf auth login`.
 - Jobs need pay-as-you-go credit, and each job costs money. Check balance with `hf billing credits info` (or generate a top-up link with `hf billing credits purchase-link <amount>`), and confirm with the user before starting a paid job.
 - The CLI is the current reference: `hf --help`, `hf jobs uv run --help`, `hf jobs hardware`. To install the Hugging Face CLI skill, run `hf skills add`.
 
@@ -1338,7 +1344,7 @@ Each recipe is one script, run from its URL with `hf jobs uv run`. There is noth
 - Look up the model in `recipes[].models`. Every recipe carries:
   - `command`: ready-to-edit `hf jobs uv run` command (with `--max-samples 10` where supported).
   - `args`: full CLI argument schema parsed from the script (`name`, `flags`, `positional`, `required`, `type`, `default`, `choices`, `help`) — you usually do not need to `curl` the script source.
-  - `jobs_config`: the script's `[tool.hf-jobs]` launch defaults (`flavor`, `image`, `python`, `timeout`, `secrets`, `env`). `fast_image: true` means it uses a prebuilt `cr.hf.co/uv-scripts/*` container image.
+  - `jobs_config`: the script's `[tool.hf-jobs]` launch defaults (`flavor`, `image`, `python`, `timeout`, `secrets`, `env`, `volumes`, `name`, `namespace`, `network_group`, `network_aliases`, `labels` — the CLI v2.7.0 header schema). `fast_image: true` means it uses a prebuilt `cr.hf.co/uv-scripts/*` container image.
   - `io`: structured I/O contract (`input_kind`, `output_kind`, `input_modality`, `column_flag`, `split_flag`, `supports_private`, `supports_max_samples`, `supports_local_dir`).
   - `verification`: latest smoke-test receipt (`date`, `outcome`, `flavor`, `job_url`) when available.
   - `license`, `languages`, `support_note`: present on OCR recipes where relevant.
@@ -1381,7 +1387,7 @@ def render_llms_txt(recipes):
 
 ## Agent entry points
 
-- [Agent instructions]({STATIC_SPACE_URL}/AGENTS.md) ([Hub raw]({SPACE_URL}/raw/main/AGENTS.md)): Setup, CLI v2.6.0 flags (`hf jobs hardware`, `--scheduling-timeout`, `hf billing credits`, local-dir mounts), and verification steps.
+- [Agent instructions]({STATIC_SPACE_URL}/AGENTS.md) ([Hub raw]({SPACE_URL}/raw/main/AGENTS.md)): Setup, CLI v2.7.0 flags (`hf jobs hardware`, `--scheduling-timeout`, `hf billing credits`, local-dir mounts), and verification steps.
 - [Machine-readable recipe manifest]({STATIC_SPACE_URL}/recipes.json) ([Hub raw]({SPACE_URL}/raw/main/recipes.json)): Every recipe's `command`, parsed `args` schema, `[tool.hf-jobs]` `jobs_config`, `io` contract, `verification` receipts, and `model_created` dates.
 - [Interactive Space]({SPACE_URL}) ([direct]({STATIC_SPACE_URL}/)): Deep-link any model with `?model=<org>/<name>`.
 - [Sitemap]({STATIC_SPACE_URL}/sitemap.xml): Canonical static URLs for this Space.
