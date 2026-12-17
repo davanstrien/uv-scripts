@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "pillow>=10",
 #     "pymupdf>=1.24",
 # ]
@@ -88,6 +88,7 @@ import subprocess
 import sys
 import threading
 import types
+from typing import Any
 import zlib
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/unlimited-ocr2-saturate.py"
@@ -111,7 +112,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/unlimited-
 #   same text with 6.7x the image tokens (58k vs 8.7k).
 # - wheel: the URL names a model-repo commit, because Baidu replaces the wheel on
 #   main (dev10 was removed 2026-10-29).
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "baidu/Unlimited-OCR-2",
     "served_name": "Unlimited-OCR-2",
     "image": "lmsysorg/sglang:v0.5.20-cu130",
@@ -378,6 +379,67 @@ def find_server_python(candidates) -> str:
     )
 
 
+def hub_target(uri: str) -> tuple[str, str] | None:
+    """Return `(kind, 'org/name')` for an `hf://datasets/...` or `hf://buckets/...` URI."""
+    for prefix, kind in (("hf://datasets/", "dataset"), ("hf://buckets/", "bucket")):
+        if uri.startswith(prefix):
+            parts = [p for p in uri[len(prefix):].split("/") if p]
+            if len(parts) >= 2:
+                return kind, f"{parts[0]}/{parts[1]}"
+    return None
+
+
+def resolve_output_paths(raw_output: str) -> tuple[bool, str, str]:
+    """Resolve `(is_repo_id, output, repairs_out)` keeping repairs inside the same repo/bucket."""
+    is_repo_id = bool(re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", raw_output) and not os.path.exists(raw_output))
+    output = f"hf://datasets/{raw_output}/data" if is_repo_id else raw_output
+    stripped = output.rstrip("/")
+    # Only replace a trailing `/data` subpath inside the repo/bucket (never the repo/bucket name itself).
+    target = hub_target(stripped)
+    if target is not None:
+        prefix = "hf://datasets/" if target[0] == "dataset" else "hf://buckets/"
+        subpath = stripped[len(prefix) + len(target[1]):]
+        if subpath.endswith("/data"):
+            repairs_out = stripped[: -len("/data")] + "/repairs"
+        else:
+            repairs_out = stripped + "/repairs"
+        if hub_target(repairs_out) != target:
+            sys.exit(f"internal error: repair path {repairs_out!r} escapes target {target!r}")
+    else:
+        repairs_out = re.sub(r"/data/?$", "/repairs", output) if re.search(r"/data/?$", output) else stripped + "/repairs"
+    return is_repo_id, output, repairs_out
+
+
+def ensure_private_output(output: str, repairs_out: str) -> None:
+    """Fail closed: ensure output (and repairs) resolve to the same confirmed-private Hub target."""
+    target_out = hub_target(output)
+    target_rep = hub_target(repairs_out)
+    if target_out is None or target_out != target_rep:
+        sys.exit(f"refusing --private: {output!r} is not a Hub dataset or bucket output")
+    kind, target = target_out
+
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    if kind == "dataset":
+        try:
+            info = api.dataset_info(target)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            api.create_repo(target, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(target)
+    else:
+        try:
+            info = api.bucket_info(target)
+        except BucketNotFoundError:
+            api.create_bucket(target, private=True, exist_ok=True)
+            info = api.bucket_info(target)
+    if info.private is not True:
+        sys.exit(f"refusing --private: {kind} {target!r} exists and is not private")
+
+
 def write_card(args):
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -446,12 +508,18 @@ def main():
                     help="Use a running server (e.g. a Jobs --expose URL + /v1) instead of booting one")
     ap.add_argument("--server-python", nargs="+", default=["/opt/sglang/bin/python3", "/usr/bin/python3"],
                     help="Fallback Pythons to try after PATH (the one with sglang wins)")
+    ap.add_argument("--private", action="store_true",
+                    help="Require a private Hub output dataset or bucket (refuses existing public outputs and local paths)")
     args = ap.parse_args()
     if args.max_side is None:
         # Payload matters as much as pixels: 32 concurrent 16-page bodies at 1600 px
         # (~14 MB of base64 each) stalled SGLang's HTTP front end past saturate's fixed
         # 30 s connect/write timeouts.
         args.max_side = 2048 if args.crop_mode else 1280
+
+    is_repo_id, output, repairs_out = resolve_output_paths(args.output)
+    if args.private:
+        ensure_private_output(output, repairs_out)
 
     import fsspec
     from saturate import Auto, Engine, pump
@@ -492,6 +560,8 @@ def main():
 
     def parse(row, body):
         raw = body["choices"][0]["message"]["content"]
+        if raw is None:
+            raise ValueError("response message content is null")
         raw_pages = raw.split("<PAGE>")[1:] if "<PAGE>" in raw else [raw]
         finish = body["choices"][0].get("finish_reason")
         # Decoding is greedy, so a truncated or page-misaligned window comes back the same
@@ -524,6 +594,8 @@ def main():
 
     def parse_repair(row, body):
         raw = body["choices"][0]["message"]["content"]
+        if raw is None:
+            raise ValueError("repair response message content is null")
         finish = body["choices"][0].get("finish_reason")
         pages = raw.split("<PAGE>")[1:]
         page_raw = pages[0] if pages else raw
@@ -548,12 +620,6 @@ def main():
             "completion_tokens": usage.get("completion_tokens"),
         }
 
-    is_repo_id = re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output) and not os.path.exists(args.output)
-    output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
-    # Sibling of data/, or a subfolder of the output (saturate only reads <root>/part-*.parquet,
-    # so it never mixes the two); never a path outside the output repo or bucket.
-    repairs_out = re.sub(r"/data/?$", "/repairs", output) if re.search(r"/data/?$", output) \
-        else output.rstrip("/") + "/repairs"
     # One window is minutes of decode, and Auto widens only on completed-request
     # evidence, so it ramps slowly from a small start. Start near the measured
     # headroom (a100-large: 8 x 32-page windows used ~25% of KV) and flush often,
@@ -674,8 +740,8 @@ def _fix_span_attrs(text):
 def _fix_bare_blocks(text):
     """Add the missing <BLOCK> prefix to bare block declarations (known labels only)."""
     def _repl(m):
-        label = re.match(r'[a-zA-Z_][a-zA-Z_0-9]*', m.group(1)).group(0)
-        if label.lower() not in _BARE_LABELS:
+        lm = re.match(r'[a-zA-Z_][a-zA-Z_0-9]*', m.group(1))
+        if lm is None or lm.group(0).lower() not in _BARE_LABELS:
             return m.group(0)
         return f'<BLOCK>{m.group(1)}'
     text = BARE_BLOCK_RE.sub(_repl, text)

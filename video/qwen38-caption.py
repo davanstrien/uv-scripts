@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 # ]
 #
 # [tool.hf-jobs]
@@ -64,19 +64,23 @@ h200 generates ~2.3x faster if latency matters.
 """
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 MODEL = "Qwen/Qwen3.8-27B"
+IMAGE = "vllm/vllm-openai:v0.32.0"
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 
 CAPTION_PROMPT = (
@@ -123,6 +127,67 @@ def config_tag(**config) -> str:
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:12]
 
 
+def ensure_private_output(output: str) -> None:
+    """Fail closed for --private before probing or GPU work.
+
+    A missing output is allowed: saturate's ParquetSink creates it private. An existing
+    public dataset repo or bucket is refused, since create_repo(exist_ok=True) cannot
+    change visibility; other Hub errors propagate so the run fails closed.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
+
+    match = re.match(r"^hf://(datasets|buckets)/([^/]+/[^/]+)", output)
+    if not match:
+        sys.exit(
+            "--private requires a Hub output (hf://datasets/<org>/<repo> or "
+            "hf://buckets/<org>/<bucket>); local paths have no Hub visibility."
+        )
+    kind, repo = match.group(1), match.group(2)
+
+    api = HfApi()
+    if kind == "datasets":
+        try:
+            info = api.dataset_info(repo)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "repo's visibility. Choose a new output or make that repo private."
+            )
+    else:
+        try:
+            info = api.bucket_info(repo)
+        except BucketNotFoundError:
+            api.create_bucket(repo, private=True, exist_ok=True)
+            info = api.bucket_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "bucket's visibility. Choose a new bucket or make that bucket private."
+            )
+
+
+DEFAULT_MAX_MODEL_LEN = 131072
+
+
+def build_config_tag(prompt: str, timestamps: bool, thinking: bool, max_model_len: int) -> str:
+    """Keep the default max_model_len hash backward-compatible; hash overrides separately."""
+    tag_kwargs: dict[str, object] = {
+        "model": MODEL,
+        "prompt": prompt,
+        "timestamps": timestamps,
+        "thinking": thinking,
+    }
+    if max_model_len != DEFAULT_MAX_MODEL_LEN:
+        tag_kwargs["max_model_len"] = max_model_len
+    return config_tag(**tag_kwargs)
+
+
 def parse_events(text: str) -> list[dict]:
     return [{"start": to_seconds(a), "end": to_seconds(b), "text": d.strip()}
             for a, b, d in EVENT_LINE.findall(text)]
@@ -145,9 +210,13 @@ def main():
     parser.add_argument("--max-model-len", type=int, default=131072)
     parser.add_argument("--retry-errors", action="store_true",
                         help="Re-attempt rows that errored in a previous run")
+    parser.add_argument("--private", action="store_true",
+                        help="Require a private Hub output: refuse an existing public dataset repo or bucket")
     args = parser.parse_args()
     if args.window_max < 1:
         sys.exit("--window-max must be at least 1")
+    if args.private:
+        ensure_private_output(args.output)
 
     if shutil.which("ffprobe") is None:
         sys.exit("ffprobe not found — use the vllm/vllm-openai image (has it) or install ffmpeg")
@@ -163,8 +232,7 @@ def main():
 
     prompt = args.prompt or (TIMESTAMPS_PROMPT if args.timestamps else CAPTION_PROMPT)
     thinking = args.timestamps if args.thinking is None else args.thinking
-    tag = config_tag(model=MODEL, prompt=prompt, timestamps=args.timestamps,
-                     thinking=thinking)
+    tag = build_config_tag(prompt, args.timestamps, thinking, args.max_model_len)
     logger.info("config tag %s (part of every row id; changing the prompt or mode "
                 "re-processes videos instead of reusing old rows)", tag)
 
@@ -226,34 +294,49 @@ def main():
 
     from saturate import Auto, Engine, pump
 
-    with Engine(
-        MODEL,
-        engine="vllm",
-        extra_args=[
-            "--allowed-local-media-path", str(input_root),
-            "--max-model-len", str(args.max_model_len),
-            # Model card's video flag. vLLM 0.32 then samples at the model's
-            # default 2 fps (a 60 s clip -> 119 frames). Do NOT also pass
-            # --mm-processor-kwargs '{"fps": ..., "do_sample_frames": true}':
-            # on 0.32 the frames are sampled twice and every request 400s.
-            "--media-io-kwargs", json.dumps({"video": {"num_frames": -1}}),
-            # Unbounded growth on distinct videos — OOM-kills the node if left on.
-            "--mm-processor-cache-gb", "0",
-        ],
-    ) as endpoint:
-        stats = pump(
-            rows,
-            to_request=to_request,
-            parse=parse,
-            endpoint=endpoint,
-            output=args.output,
-            window=Auto(initial=min(4, args.window_max), min_limit=1,
-                        max_limit=args.window_max),
-            retry_errors=args.retry_errors,
-            # A thinking timeline can run to ~49k tokens; at 8 in flight one
-            # request can take longer than saturate's 1800 s default.
-            read_timeout=7200,
-        )
+    with contextlib.ExitStack() as stack:
+        # compile_cache restores compiled kernels (code) from the bucket, so only set
+        # UV_SCRIPTS_COMPILE_CACHE to a bucket you trust.
+        cache_env = os.environ.get("UV_SCRIPTS_COMPILE_CACHE", "").strip()
+        if cache_env:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", FutureWarning)
+                    from saturate.labs.compile_cache import compile_cache, default_key
+
+                location = None if cache_env.lower() in ("1", "true") else cache_env
+                key = default_key("vllm", MODEL, image=IMAGE)
+                stack.enter_context(compile_cache(location, engine="vllm", key=key, save=False))
+            except Exception as exc:  # opt-in cache must never break the run
+                print(f"warning: UV_SCRIPTS_COMPILE_CACHE skipped: {exc}", file=sys.stderr)
+        with Engine(
+            MODEL,
+            engine="vllm",
+            extra_args=[
+                "--allowed-local-media-path", str(input_root),
+                "--max-model-len", str(args.max_model_len),
+                # Model card's video flag. vLLM 0.32 then samples at the model's
+                # default 2 fps (a 60 s clip -> 119 frames). Do NOT also pass
+                # --mm-processor-kwargs '{"fps": ..., "do_sample_frames": true}':
+                # on 0.32 the frames are sampled twice and every request 400s.
+                "--media-io-kwargs", json.dumps({"video": {"num_frames": -1}}),
+                # Unbounded growth on distinct videos — OOM-kills the node if left on.
+                "--mm-processor-cache-gb", "0",
+            ],
+        ) as endpoint:
+            stats = pump(
+                rows,
+                to_request=to_request,
+                parse=parse,
+                endpoint=endpoint,
+                output=args.output,
+                window=Auto(initial=min(4, args.window_max), min_limit=1,
+                            max_limit=args.window_max),
+                retry_errors=args.retry_errors,
+                # A thinking timeline can run to ~49k tokens; at 8 in flight one
+                # request can take longer than saturate's 1800 s default.
+                read_timeout=7200,
+            )
 
     logger.info("done: %d ok, %d failed, %.1f tok/s (window settled at %d)",
                 stats.rows_processed, stats.rows_failed,
@@ -261,6 +344,7 @@ def main():
     if stats.rows_failed:
         logger.warning("failed rows are recorded in the output; re-run with "
                        "--retry-errors to attempt them again")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

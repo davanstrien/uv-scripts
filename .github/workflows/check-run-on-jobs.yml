@@ -29,6 +29,7 @@ on:
       - 'tools/run-on-jobs-template.html'
       - 'tests/test_build_catalog.py'
       - 'tests/test_lint_recipes.py'
+      - 'tests/test_hero_recipes.py'
       - '.github/workflows/check-run-on-jobs.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -48,12 +49,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - uses: astral-sh/setup-uv@f98e06938123ccabd21905ea5d0069192241f9f1 # v8.3.1
       - name: Catalog regression tests
         run: python3 tests/test_build_catalog.py
       - name: Recipe linter unit tests
         run: python3 tests/test_lint_recipes.py
-      - name: Lint changed recipes on PRs
+      - name: Hero recipe privacy and repair regression tests
+        run: python3 tests/test_hero_recipes.py
+      - name: Typecheck tools and CI tests (ty)
+        run: uvx ty==1.4.0 check --extra-search-path tools tools/ tests/test_lint_recipes.py tests/test_build_catalog.py tests/test_hero_recipes.py
+      - name: Lint and typecheck changed recipes on PRs
         if: github.event_name == 'pull_request'
-        run: python3 tools/lint-recipes.py --base "${{ github.event.pull_request.base.sha }}"
+        run: python3 tools/lint-recipes.py --typecheck --base "${{ github.event.pull_request.base.sha }}"
       - name: Commands run as pasted and declared models exist
         run: python3 tools/build-catalog.py --verify-models

@@ -92,6 +92,66 @@ def check_cuda_availability():
         logger.info(f"CUDA is available. GPU: {torch.cuda.get_device_name(0)}")
 
 
+def ensure_private_dataset(repo_id: str, token: Optional[str]) -> None:
+    """Fail closed unless the Hub output dataset is missing or already private.
+
+    push_to_hub(private=True) creates a missing repo private, but create_repo ignores
+    private=True for an existing repo, so an existing public repo would stay public.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+    api = HfApi(token=token)
+    try:
+        info = api.dataset_info(repo_id)
+    except GatedRepoError:
+        raise
+    except RepositoryNotFoundError:
+        api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        info = api.dataset_info(repo_id)
+    if info.private is not True:
+        sys.exit(
+            f"refusing --private: output dataset {repo_id!r} already exists and is public; "
+            "visibility cannot be changed by push_to_hub"
+        )
+
+
+def push_dataset_card(
+    output_dataset: str,
+    card_content: str,
+    *,
+    token: str | None,
+    commit_info: object | None = None,
+    create_pr: bool = False,
+) -> None:
+    """Push the dataset card onto the same PR revision while preserving `configs`/`dataset_info`."""
+    from huggingface_hub import DatasetCard, hf_hub_download
+
+    revision = getattr(commit_info, "pr_revision", None) if create_pr else None
+    card = DatasetCard(card_content)
+    # Keep the configs/dataset_info metadata push_to_hub just wrote, or named configs (--config) stop loading.
+    try:
+        pushed = DatasetCard.load(
+            hf_hub_download(
+                output_dataset,
+                "README.md",
+                repo_type="dataset",
+                revision=revision,
+                token=token,
+            )
+        )
+        for key in ("configs", "dataset_info"):
+            if pushed.data.get(key) is not None:
+                card.data[key] = pushed.data[key]
+    except Exception as exc:
+        logger.warning(f"Could not read generated README.md metadata from {output_dataset}@{revision}: {exc}")
+
+    if revision:
+        card.push_to_hub(output_dataset, token=token, revision=revision)
+    else:
+        card.push_to_hub(output_dataset, token=token, create_pr=create_pr)
+
+
 def ensure_output_columns_free(dataset, columns, overwrite=False):
     """Fail fast if an output column would collide with an existing input column.
 
@@ -287,16 +347,16 @@ def main(
     repetition_penalty: float = 1.1,
     gpu_memory_utilization: float = 0.8,
     task: str = "ocr",
-    hf_token: str = None,
+    hf_token: str | None = None,
     split: str = "train",
-    max_samples: int = None,
+    max_samples: int | None = None,
     private: bool = False,
     shuffle: bool = False,
     seed: int = 42,
     output_column: str = "markdown",
     overwrite: bool = False,
     verbose: bool = False,
-    config: str = None,
+    config: str | None = None,
     create_pr: bool = False,
 ):
     """Process images from HF dataset through GLM-OCR model."""
@@ -308,6 +368,8 @@ def main(
     HF_TOKEN = hf_token or os.environ.get("HF_TOKEN")
     if HF_TOKEN:
         login(token=HF_TOKEN)
+    if private:
+        ensure_private_dataset(output_dataset, HF_TOKEN)
 
     # Validate task
     if task not in TASK_PROMPTS:
@@ -440,12 +502,13 @@ def main(
     # Push to hub with retry and XET fallback
     logger.info(f"Pushing to {output_dataset}")
     max_retries = 3
+    commit_info = None
     for attempt in range(1, max_retries + 1):
         try:
             if attempt > 1:
                 logger.warning("Disabling XET (fallback to HTTP upload)")
                 os.environ["HF_HUB_DISABLE_XET"] = "1"
-            dataset.push_to_hub(
+            commit_info = dataset.push_to_hub(
                 output_dataset,
                 private=private,
                 token=HF_TOKEN,
@@ -484,8 +547,13 @@ def main(
         split=split,
     )
 
-    card = DatasetCard(card_content)
-    card.push_to_hub(output_dataset, token=HF_TOKEN)
+    push_dataset_card(
+        output_dataset,
+        card_content,
+        token=HF_TOKEN,
+        commit_info=commit_info,
+        create_pr=create_pr,
+    )
 
     logger.info("Done! GLM-OCR processing complete.")
     logger.info(

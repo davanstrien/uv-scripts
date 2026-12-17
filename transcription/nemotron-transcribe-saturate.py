@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "soundfile",
 # ]
 #
@@ -81,6 +81,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/transcription/raw/main/nemotron-transcribe-saturate.py"
 
@@ -99,7 +100,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/transcription/raw/main/
 # - env SGLANG_OMNI_STARTUP_TIMEOUT=1800: the cookbook's setting for a first
 #   launch, which builds FlashInfer kernels.
 # - venv python 3.12 + --prerelease=allow: the SGLang-Omni install guide.
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
     "served_name": "nemotron-transcribe",
     "package": "sglang-omni @ https://github.com/sgl-project/sglang-omni/archive/61a23967f010de309e65e6f1b1c3819be4b51e86.tar.gz",
@@ -199,6 +200,54 @@ def install_sglang_omni() -> Path:
     return sgl_omni
 
 
+def ensure_private_output(output: str, is_repo_id: bool) -> None:
+    """Fail closed for --private before any GPU work.
+
+    A missing output is allowed: saturate's ParquetSink creates it private. An existing
+    public dataset repo or bucket is refused, since create_repo(exist_ok=True) cannot
+    change visibility; other Hub errors propagate so the run fails closed.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
+
+    if is_repo_id:
+        kind, repo = "datasets", output
+    else:
+        match = re.match(r"^hf://(datasets|buckets)/([^/]+/[^/]+)", output)
+        if not match:
+            sys.exit(
+                "--private requires a Hub output (org/name, hf://datasets/org/name or "
+                "hf://buckets/org/name); local paths have no Hub visibility."
+            )
+        kind, repo = match.group(1), match.group(2)
+
+    api = HfApi()
+    if kind == "datasets":
+        try:
+            info = api.dataset_info(repo)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "repo's visibility. Choose a new output or make that repo private."
+            )
+    else:
+        try:
+            info = api.bucket_info(repo)
+        except BucketNotFoundError:
+            api.create_bucket(repo, private=True, exist_ok=True)
+            info = api.bucket_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "bucket's visibility. Choose a new bucket or make that bucket private."
+            )
+
+
 def write_card(args):
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -256,7 +305,17 @@ def main():
     ap.add_argument("--endpoint", default=None,
                     help="Use a running SGLang-Omni server (e.g. https://<job_id>--8000.hf.jobs/v1) "
                     "instead of starting one; sends HF_TOKEN as Bearer")  # fmt: skip
+    ap.add_argument("--private", action="store_true",
+                    help="Require a private Hub output: refuse an existing public dataset repo or bucket")  # fmt: skip
     args = ap.parse_args()
+
+    if args.endpoint:
+        args.endpoint = args.endpoint.rstrip("/")
+    is_repo_id = bool(re.fullmatch(
+        r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output
+    ) and not os.path.exists(args.output))
+    if args.private:
+        ensure_private_output(args.output, is_repo_id)
 
     import pyarrow as pa
     from saturate import (
@@ -268,9 +327,6 @@ def main():
         pump,
     )
 
-    is_repo_id = re.fullmatch(
-        r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output
-    ) and not os.path.exists(args.output)
     output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
     prompt = args.prompt or PROMPTS[args.style]
 
@@ -320,6 +376,8 @@ def main():
         print("NEMOTRON_TRANSCRIBE_SATURATE " + stats.to_json(), flush=True)
         if is_repo_id:  # a card only for a dataset repo, not for a bucket or folder output
             write_card(args)
+        if stats.rows_failed:
+            sys.exit(1)
 
     if args.endpoint:
         from urllib.parse import urlparse

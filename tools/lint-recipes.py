@@ -147,6 +147,7 @@ SMOKE_FLAGS = frozenset(
 )
 
 HEAVY_GPU_PACKAGES = frozenset({"vllm", "sglang", "flash-attn", "deepspeed", "xformers", "torch"})
+TY_SPEC = "ty==1.4.0"
 
 
 @dataclass
@@ -348,7 +349,7 @@ def run_typecheck(parsed: ParsedRecipe) -> tuple[list[Diagnostic], dict[str, obj
     env.setdefault("UV_CACHE_DIR", "/tmp/uv-cache")
 
     if has_heavy_gpu:
-        cmd = ["uvx", "ty", "check", "--ignore", "unresolved-import", str(parsed.path)]
+        cmd = ["uvx", TY_SPEC, "check", "--ignore", "import-not-found", str(parsed.path)]
         meta: dict[str, object] = {
             "path": rel,
             "mode": "local-partial-gpu-image",
@@ -370,7 +371,7 @@ def run_typecheck(parsed: ParsedRecipe) -> tuple[list[Diagnostic], dict[str, obj
                 tail = (py_find.stderr or py_find.stdout).strip().splitlines()[-1:]
                 _emit(diags, parsed, line=1, code="UVJ009", severity="error", message=f"`uv python find --script` failed: {' '.join(tail)}")
                 return diags, {"path": rel, "mode": "pep723-uv-sync", "status": "python-find-failed"}
-            cmd = ["uvx", "ty", "check", "--python", py_exe, str(parsed.path)]
+            cmd = ["uvx", TY_SPEC, "check", "--python", py_exe, str(parsed.path)]
             meta = {"path": rel, "mode": "pep723-uv-sync", "python": py_exe}
         except FileNotFoundError:
             _emit(diags, parsed, line=1, code="UVJ009", severity="error", message="`uv` not found on PATH; cannot run `--typecheck`")
@@ -463,7 +464,7 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     ap.add_argument("--base", help="Check recipes added/modified/renamed relative to <git-ref>...HEAD (for PR CI)")
     ap.add_argument("--include-frozen", action="store_true", help="Also lint recipes marked maintenance='frozen'")
     ap.add_argument("--dry-run", action="store_true", help="Also run offline `hf jobs uv run --dry-run` on each script")
-    ap.add_argument("--typecheck", action="store_true", help="Also run `ty` via `uv sync --script` (or local --ignore unresolved-import)")
+    ap.add_argument("--typecheck", action="store_true", help="Also run `ty` via `uv sync --script` (or local --ignore import-not-found)")
     ap.add_argument("--json", action="store_true", help="Emit one JSON document")
     ap.add_argument("--summary", action="store_true", help="Print compact rule-count summary instead of every line")
     ap.add_argument("--strict", action="store_true", help="Fail on warnings as well as errors")

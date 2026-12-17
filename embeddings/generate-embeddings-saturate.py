@@ -1,8 +1,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
-#     "huggingface-hub>=1.12",
+#     "saturate[hf]==0.3.7",
+#     "huggingface-hub>=1.20",
 # ]
 #
 # [tool.hf-jobs]
@@ -55,6 +55,7 @@ output with `saturate.read_output`, which keeps one record per id (a success ove
 error).
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -62,8 +63,10 @@ import shlex
 import sys
 import time
 import urllib.request
+import warnings
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/embeddings/raw/main/generate-embeddings-saturate.py"
+IMAGE = "vllm/vllm-openai:v0.30.0"
 
 
 def known_family_prefixes(model_id):
@@ -161,6 +164,8 @@ def reproduce_options(args):
         options += ["--prompt", args.prompt]
     if args.query_mode:
         options += ["--query-mode"]
+    if args.private:
+        options += ["--private"]
     return " ".join(shlex.quote(option) for option in options)
 
 
@@ -218,13 +223,30 @@ def main():
     parser.add_argument("--prompt", default=None,
                         help="Prefix to put before every text, such as 'passage: '. Pass '' for no prefix.")
     parser.add_argument("--query-mode", action="store_true", help="Embed the texts as queries, not documents")
-    parser.add_argument("--private", action="store_true", help="Make the output dataset private")
+    parser.add_argument("--private", action="store_true",
+                        help="Require a private output dataset: refuse an existing public repo")
     parser.add_argument("--retry-errors", action="store_true", help="Try again the rows whose only record is an error")
     args = parser.parse_args()
 
     import pyarrow as pa
     from huggingface_hub import HfApi
     from saturate import Engine, dataset_rows, pump
+
+    api = HfApi()
+    if args.private:
+        from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+        try:
+            existing = api.dataset_info(args.output_dataset)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            existing = None  # create_repo below makes a missing output private
+        if existing is not None and existing.private is not True:
+            sys.exit(
+                f"{args.output_dataset} already exists and is public; --private cannot change an "
+                "existing repo's visibility. Choose a new output dataset or make that repo private."
+            )
 
     prefix, prefix_source = choose_prefix(args)
     print(f"Prompt prefix: {prefix!r} ({prefix_source})", file=sys.stderr)
@@ -239,7 +261,9 @@ def main():
     else:
         ids = args.id_column
 
-    HfApi().create_repo(args.output_dataset, repo_type="dataset", private=args.private, exist_ok=True)
+    api.create_repo(args.output_dataset, repo_type="dataset", private=args.private, exist_ok=True)
+    if args.private and api.dataset_info(args.output_dataset).private is not True:
+        sys.exit(f"Cannot confirm {args.output_dataset} is private; choose another output repo.")
     rows = dataset_rows(
         args.input_dataset, config=args.config, split=args.split,
         columns=[args.column], ids=ids, limit=args.max_samples,
@@ -272,17 +296,32 @@ def main():
         args.model, engine="vllm", extra_args=["--runner", "pooling"],
         ready_route="/embeddings", ready_payload={"model": args.model, "input": "ready"},
     )
-    with engine as endpoint:
-        model_maximum = model_max_tokens(endpoint, args.model)
-        cut["max_tokens"] = min(args.max_seq_len or model_maximum, model_maximum)
-        print(f"Texts are cut at {cut['max_tokens']} tokens (the model's maximum is {model_maximum})", file=sys.stderr)
-        dimension = embedding_dimension(endpoint, args.model)
-        started = time.monotonic()
-        stats = pump(
-            rows, to_request, parse, endpoint, f"hf://datasets/{args.output_dataset}/data",
-            route="/embeddings", retry_errors=args.retry_errors, schema=schema,
-        )
-        elapsed = time.monotonic() - started
+    with contextlib.ExitStack() as stack:
+        # compile_cache restores compiled kernels (code) from the bucket, so only set
+        # UV_SCRIPTS_COMPILE_CACHE to a bucket you trust.
+        cache_env = os.environ.get("UV_SCRIPTS_COMPILE_CACHE", "").strip()
+        if cache_env:
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", FutureWarning)
+                    from saturate.labs.compile_cache import compile_cache, default_key
+
+                location = None if cache_env.lower() in ("1", "true") else cache_env
+                key = default_key("vllm", args.model, image=IMAGE)
+                stack.enter_context(compile_cache(location, engine="vllm", key=key, save=False))
+            except Exception as exc:  # opt-in cache must never break the run
+                print(f"warning: UV_SCRIPTS_COMPILE_CACHE skipped: {exc}", file=sys.stderr)
+        with engine as endpoint:
+            model_maximum = model_max_tokens(endpoint, args.model)
+            cut["max_tokens"] = min(args.max_seq_len or model_maximum, model_maximum)
+            print(f"Texts are cut at {cut['max_tokens']} tokens (the model's maximum is {model_maximum})", file=sys.stderr)
+            dimension = embedding_dimension(endpoint, args.model)
+            started = time.monotonic()
+            stats = pump(
+                rows, to_request, parse, endpoint, f"hf://datasets/{args.output_dataset}/data",
+                route="/embeddings", retry_errors=args.retry_errors, schema=schema,
+            )
+            elapsed = time.monotonic() - started
 
     write_card(args, prefix, prefix_source, dimension, cut["max_tokens"], stats)
     print(
@@ -292,6 +331,8 @@ def main():
         file=sys.stderr,
     )
     print("GENERATE_EMBEDDINGS_SATURATE " + stats.to_json(), flush=True)
+    if stats.rows_failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
+#     "saturate[hf]==0.3.7",
 #     "qwen-vl-utils",
 # ]
 #
@@ -154,6 +154,51 @@ def stage_chunks(videos: list[Path], input_root: Path, chunk_seconds: int) -> li
     return rows
 
 
+def ensure_private_output(output: str) -> None:
+    """Fail closed for --private before staging or GPU work.
+
+    A missing output is allowed: saturate's ParquetSink creates it private. An existing
+    public dataset repo or bucket is refused, since create_repo(exist_ok=True) cannot
+    change visibility; other Hub errors propagate so the run fails closed.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
+
+    match = re.match(r"^hf://(datasets|buckets)/([^/]+/[^/]+)", output)
+    if not match:
+        sys.exit(
+            "--private requires a Hub output (hf://datasets/<org>/<repo> or "
+            "hf://buckets/<org>/<bucket>); local paths have no Hub visibility."
+        )
+    kind, repo = match.group(1), match.group(2)
+
+    api = HfApi()
+    if kind == "datasets":
+        try:
+            info = api.dataset_info(repo)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "repo's visibility. Choose a new output or make that repo private."
+            )
+    else:
+        try:
+            info = api.bucket_info(repo)
+        except BucketNotFoundError:
+            api.create_bucket(repo, private=True, exist_ok=True)
+            info = api.bucket_info(repo)
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "bucket's visibility. Choose a new bucket or make that bucket private."
+            )
+
+
 def parse_caption_text(text: str, offset: float) -> tuple[str, list[dict]]:
     """Split a Mode-1 caption into (scene, events); event times offset to global."""
     scene, events = "", []
@@ -185,7 +230,14 @@ def main():
     parser.add_argument("--max-model-len", type=int, default=65536)
     parser.add_argument("--retry-errors", action="store_true",
                         help="Re-attempt rows that errored in a previous run")
+    parser.add_argument("--private", action="store_true",
+                        help="Require a private Hub output: refuse an existing public dataset repo or bucket")
     args = parser.parse_args()
+
+    if args.chunk_seconds < 1:
+        sys.exit("--chunk-seconds must be at least 1")
+    if args.private:
+        ensure_private_output(args.output)
 
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         sys.exit("ffmpeg/ffprobe not found — use the vllm/vllm-openai image (has both) "
@@ -267,6 +319,7 @@ def main():
     if stats.rows_failed:
         logger.warning("failed rows are recorded in the output; re-run with "
                        "--retry-errors to attempt them again")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
