@@ -26,12 +26,15 @@ Companion to `paddleocr-vl-1.8.py` built for large datasets and Storage Buckets:
 
 Output contract (`data/part-*.parquet` for Hub dataset repos, or `<output>/part-*.parquet`
 for bucket/local URIs): one row per page with schema:
-  `{id, error, markdown, search_text, layout_blocks, n_blocks, model, prompt_tokens, completion_tokens}`
-- `markdown`: body-only Markdown (default omits `header`/`footer`/`number`; keep any with
-  `--keep-labels`).
+  `{id, error, markdown, search_text, layout_blocks, page_width, page_height, n_blocks, truncated_blocks, model, prompt_tokens, completion_tokens}`
+- `markdown`: body-only Markdown (default omits `header`/`footer`/`number`; keep any text
+  label with `--keep-labels` — `image`/`figure`/`seal`/`chart` regions are layout-only and
+  not OCR'd).
 - `search_text`: `markdown` with historical long-s `ſ` normalized to `s`.
 - `layout_blocks`: JSON list of `{block_id, label, bbox, score, text, finish_reason}` where
-  `bbox` (`[x0, y0, x1, y1]`) is in the downscaled page's pixel coordinates (`--longest-edge`).
+  `bbox` (`[x0, y0, x1, y1]`) is in the processed page's pixel space (`page_width × page_height`,
+  bounded by `--longest-edge`).
+- `truncated_blocks`: count of OCR crops on that page that hit `--max-tokens` (`finish_reason == "length"`).
 - `error`: non-null if image decode, layout, or any OCR crop failed on that page. Read with
   `saturate.read_output` (keeps one row per id, preferring success over an earlier error);
   `datasets.load_dataset(<output>, data_dir="data")` returns all records including prior
@@ -523,7 +526,7 @@ def main() -> None:
     ap.add_argument("--longest-edge", type=int, default=SERVING["longest_edge"],
                     help="Downscale pages above this pixel size (0 disables; default: %(default)s)")
     ap.add_argument("--keep-labels", nargs="+", default=[],
-                    help="Labels normally omitted from flat markdown to keep (e.g. header footer number)")
+                    help="Text labels normally omitted from flat markdown to keep (e.g. header footer number; image/figure/seal/chart blocks are not OCR'd)")
     ap.add_argument("--gpu-memory-utilization", type=float, default=SERVING["gpu_memory_utilization"],
                     help="vLLM --gpu-memory-utilization (default: %(default)s)")
     ap.add_argument("--max-tokens", type=int, default=SERVING["max_tokens"],
@@ -572,7 +575,10 @@ def main() -> None:
         ("markdown", pa.string()),
         ("search_text", pa.string()),
         ("layout_blocks", pa.string()),
+        ("page_width", pa.int32()),
+        ("page_height", pa.int32()),
         ("n_blocks", pa.int32()),
+        ("truncated_blocks", pa.int32()),
         ("model", pa.string()),
         ("prompt_tokens", pa.int64()),
         ("completion_tokens", pa.int64()),
@@ -638,6 +644,9 @@ def main() -> None:
     total_pages_ok = 0
     total_pages_err = 0
     total_crops = 0
+    total_truncated_crops = 0
+    total_empty_crops = 0
+    total_zero_block_pages = 0
     total_layout_s = 0.0
     total_ocr_s = 0.0
     t_run0 = time.monotonic()
@@ -660,7 +669,8 @@ def main() -> None:
             return Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
 
         def flush_wave() -> None:
-            nonlocal wave_dir, staged, total_pages_ok, total_pages_err, total_crops, total_layout_s, total_ocr_s
+            nonlocal wave_dir, staged, total_pages_ok, total_pages_err, total_crops
+            nonlocal total_truncated_crops, total_empty_crops, total_zero_block_pages, total_layout_s, total_ocr_s
             if not staged:
                 return
             cur_dir = wave_dir
@@ -740,7 +750,7 @@ def main() -> None:
                         if rec.get("page_id") is not None and rec.get("block_id") is not None:
                             crop_results[(str(rec["page_id"]), int(rec["block_id"]))] = rec
 
-                for pid, _, _, _, _ in cur_items:
+                for pid, _, pw, ph, _ in cur_items:
                     if pid in page_errors:
                         page_sink.append({
                             "id": pid,
@@ -748,7 +758,10 @@ def main() -> None:
                             "markdown": "",
                             "search_text": "",
                             "layout_blocks": "[]",
+                            "page_width": pw,
+                            "page_height": ph,
                             "n_blocks": 0,
+                            "truncated_blocks": 0,
                             "model": SERVING["model"],
                             "prompt_tokens": 0,
                             "completion_tokens": 0,
@@ -756,9 +769,12 @@ def main() -> None:
                         total_pages_err += 1
                         continue
                     skel = page_skels.get(pid, [])
+                    if not skel:
+                        total_zero_block_pages += 1
                     body_parts: list[str] = []
                     p_tok = 0
                     c_tok = 0
+                    trunc_n = 0
                     failed_blocks: list[int] = []
                     for b in skel:
                         if b["label"] in IMAGE_ONLY_LABELS:
@@ -768,8 +784,14 @@ def main() -> None:
                             failed_blocks.append(b["block_id"])
                             continue
                         txt = cr.get("text") or ""
+                        fr = cr.get("finish_reason") or ""
                         b["text"] = txt
-                        b["finish_reason"] = cr.get("finish_reason") or ""
+                        b["finish_reason"] = fr
+                        if fr == "length":
+                            trunc_n += 1
+                            total_truncated_crops += 1
+                        if not txt:
+                            total_empty_crops += 1
                         p_tok += int(cr.get("prompt_tokens") or 0)
                         c_tok += int(cr.get("completion_tokens") or 0)
                         if b["label"] not in body_ignore and txt:
@@ -782,7 +804,10 @@ def main() -> None:
                         "markdown": md,
                         "search_text": md.replace("ſ", "s"),
                         "layout_blocks": json.dumps(skel, ensure_ascii=False),
+                        "page_width": pw,
+                        "page_height": ph,
                         "n_blocks": len(skel),
+                        "truncated_blocks": trunc_n,
                         "model": SERVING["model"],
                         "prompt_tokens": p_tok,
                         "completion_tokens": c_tok,
@@ -822,11 +847,15 @@ def main() -> None:
         "pages_ok": total_pages_ok,
         "pages_failed": total_pages_err,
         "pages_skipped_prior": len(done_ids),
+        "zero_block_pages": total_zero_block_pages,
         "total_crops": total_crops,
+        "truncated_crops": total_truncated_crops,
+        "empty_crops": total_empty_crops,
         "layout_s": round(total_layout_s, 2),
         "ocr_s": round(total_ocr_s, 2),
         "elapsed_s": round(elapsed_s, 2),
-        "steady_pg_s": round((total_pages_ok + total_pages_err) / max(0.01, total_layout_s + total_ocr_s), 2),
+        "compute_pg_s": round(total_pages_ok / max(0.01, total_layout_s + total_ocr_s), 2),
+        "wall_pg_s": round(total_pages_ok / max(0.01, elapsed_s), 2),
     }
     print("PADDLEOCR_VL_18_SATURATE " + json.dumps(summary), flush=True)
     if total_pages_err:
