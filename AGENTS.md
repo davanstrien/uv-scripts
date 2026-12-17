@@ -46,6 +46,8 @@ images break, smoke-test records — is in **[MAINTAINING.md](MAINTAINING.md)**.
 image, add a dependency to an image-mode recipe, or retire a recipe. The procedures are in the
 `maintain-recipes` skill (`.claude/skills/maintain-recipes/`).
 
+Before opening a PR that adds or modifies a recipe, run the recipe validator locally (`python3 tools/lint-recipes.py --changed`, or pass `--dry-run` / `--typecheck` for `hf jobs uv run --dry-run` and `ty` checks). CI runs `tools/lint-recipes.py --base <base-sha>` automatically on pull requests, checking PEP 723 / `[tool.hf-jobs]` metadata, `hf jobs uv run` flag collisions (`hf jobs uv run --help`), and prebuilt GPU `image` declarations on `vllm`/`sglang` recipes.
+
 ## Script conventions
 
 - Self-contained **[PEP 723](https://peps.python.org/pep-0723/) / [UV script](https://docs.astral.sh/uv/guides/scripts/)** — deps inline, no `requirements.txt`, no shared importable lib:

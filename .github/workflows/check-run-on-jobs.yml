@@ -18,10 +18,17 @@ on:
       - 'build-atlas/**'
       - 'iiif-tiles/**'
       - 'data-processing/**'
+      - 'dataset-stats/**'
+      - 'jobs-utils/**'
+      - '**/*.py'
+      - '.github/workflows/sync-*.yml'
       - 'maintenance/verifications.jsonl'
       - 'tools/build-catalog.py'
+      - 'tools/lint-recipes.py'
+      - 'tools/recipe_parser.py'
       - 'tools/run-on-jobs-template.html'
       - 'tests/test_build_catalog.py'
+      - 'tests/test_lint_recipes.py'
       - '.github/workflows/check-run-on-jobs.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -36,11 +43,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Catalog regression tests
         run: python3 tests/test_build_catalog.py
+      - name: Recipe linter unit tests
+        run: python3 tests/test_lint_recipes.py
+      - name: Lint changed recipes on PRs
+        if: github.event_name == 'pull_request'
+        run: python3 tools/lint-recipes.py --base "${{ github.event.pull_request.base.sha }}"
       - name: Commands run as pasted and declared models exist
         run: python3 tools/build-catalog.py --verify-models
