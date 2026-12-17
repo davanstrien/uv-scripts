@@ -460,15 +460,18 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertEqual([pid for pid, _ in got], ["p0", "p1", "p2"])
         self.assertEqual(unresolved[0], 1)
 
-        # 2. `--stem-ids` passes a stem callable into bucket_rows(ids=...) so colliding stems
-        #    (`a/page01.jpg`, `b/page01.png`) land on the SAME shard and raise SystemExit.
+        # 2. `--stem-ids` validates stem uniqueness BEFORE applying resume `skip_ids` so a rerun
+        #    cannot silently skip a stem collision (`a/page01.jpg`, `b/page01.png`), even when
+        #    `page01` is already in `skip_ids`!
         seen_ids_fn: list[Any] = []
 
         def fake_bucket_rows(pattern: str, *, ids: Any = "path", skip: Any = None, limit: Any = None, read: bool = True, shard: Any = None):
-            seen_ids_fn.append(ids)
+            seen_ids_fn.append((ids, read, skip))
             paths = ["buckets/org/b/a/page01.jpg", "buckets/org/b/b/page01.png"]
             for p in paths:
                 rid = ids(p) if callable(ids) else p
+                if skip and rid in skip:
+                    continue
                 yield rid, {"path": p, "bytes": b"x"}
 
         setattr(fake_sat, "bucket_rows", fake_bucket_rows)
@@ -478,10 +481,48 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         )
         with mock.patch.dict(sys.modules, {"saturate": fake_sat}):
             with self.assertRaises(SystemExit):
-                list(paddle_sat.iter_input_pages(ns_bkt, 0, 4, set(), set(), [0]))
-        self.assertTrue(callable(seen_ids_fn[0]))
-        self.assertEqual(seen_ids_fn[0]("buckets/org/b/a/page01.jpg"), "page01")
-        self.assertEqual(seen_ids_fn[0]("buckets/org/b/b/page01.png"), "page01")
+                list(paddle_sat.iter_input_pages(ns_bkt, 0, 4, {"page01"}, set(), [0]))
+        self.assertTrue(callable(seen_ids_fn[0][0]))
+        self.assertIs(seen_ids_fn[0][1], False)  # pre-pass ran with read=False before skip!
+        self.assertEqual(seen_ids_fn[0][0]("buckets/org/b/a/page01.jpg"), "page01")
+        self.assertEqual(seen_ids_fn[0][0]("buckets/org/b/b/page01.png"), "page01")
+
+        # 3. Path-backed remote Hub image (`{"bytes": None, "path": "hf://..."}`) uses datasets.Image.decode_example
+        decoded_calls: list[dict[str, Any]] = []
+
+        class FakePILImg:
+            mode = "RGB"
+            size = (10, 10)
+            info: dict[str, Any] = {}
+
+            def convert(self, m: str) -> FakePILImg:
+                return self
+
+        class FakeDecodeDsImage:
+            def __init__(self, decode: bool = True) -> None:
+                self.decode = decode
+
+            def decode_example(self, val: dict[str, Any]) -> FakePILImg:
+                decoded_calls.append(val)
+                return FakePILImg()
+
+        fake_pil = types.ModuleType("PIL")
+        fake_pil_img_mod = types.ModuleType("PIL.Image")
+        setattr(fake_pil_img_mod, "Image", FakePILImg)
+        setattr(fake_pil_img_mod, "MAX_IMAGE_PIXELS", 100)
+        fake_pil_ops = types.ModuleType("PIL.ImageOps")
+        setattr(fake_pil_ops, "exif_transpose", lambda im: im)
+        setattr(fake_pil, "Image", fake_pil_img_mod)
+        setattr(fake_pil, "ImageOps", fake_pil_ops)
+        fake_ds2 = types.ModuleType("datasets")
+        setattr(fake_ds2, "Image", FakeDecodeDsImage)
+        with mock.patch.dict(
+            sys.modules,
+            {"PIL": fake_pil, "PIL.Image": fake_pil_img_mod, "PIL.ImageOps": fake_pil_ops, "datasets": fake_ds2},
+        ):
+            res = paddle_sat.to_rgb_pil({"bytes": None, "path": "hf://datasets/org/ds/img.jpg"}, 2400)
+        self.assertIsInstance(res, FakePILImg)
+        self.assertEqual(len(decoded_calls), 1)
 
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):

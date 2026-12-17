@@ -359,8 +359,14 @@ def to_rgb_pil(value: Any, longest_edge: int) -> Any:
         img = Image.open(io.BytesIO(value["bytes"]))
         opened_locally = True
     elif isinstance(value, dict) and value.get("path"):
-        img = Image.open(value["path"])
-        opened_locally = True
+        path_val = str(value["path"])
+        if "://" in path_val:
+            from datasets import Image as DsImage
+
+            img = DsImage(decode=True).decode_example(value)
+        else:
+            img = Image.open(path_val)
+            opened_locally = True
     elif isinstance(value, (bytes, bytearray)):
         img = Image.open(io.BytesIO(value))
         opened_locally = True
@@ -502,11 +508,20 @@ def iter_input_pages(
             yield pid, example[args.image_column]
     else:
         bucket_ids: Any = (lambda p: Path(p).stem) if args.stem_ids else "path"
-        if prior_err_ids:
-            for rid, _ in bucket_rows(
+        if args.stem_ids or prior_err_ids:
+            pre_seen: set[str] = set()
+            for rid, meta in bucket_rows(
                 args.input, ids=bucket_ids, limit=args.limit, read=False, shard=shard_arg
             ):
-                if str(rid) in prior_err_ids:
+                pid_pre = str(rid)
+                if args.stem_ids:
+                    if pid_pre in pre_seen:
+                        sys.exit(
+                            f"duplicate page id {pid_pre!r} (from {meta.get('path')!r}); "
+                            "omit --stem-ids on nested directories or mixed extensions"
+                        )
+                    pre_seen.add(pid_pre)
+                if pid_pre in prior_err_ids:
                     unresolved_counter[0] += 1
         rows = bucket_rows(
             args.input,
