@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.5",
+#     "saturate[hf]==0.3.7",
 # ]
 #
 # [tool.hf-jobs]
@@ -74,6 +74,7 @@ script so agents can `ast.literal_eval` it without drift.
 """
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
@@ -84,7 +85,9 @@ import subprocess
 import sys
 import time
 import urllib.request
+import warnings
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/transcription/raw/main/cohere-transcribe-2-saturate.py"
@@ -105,7 +108,7 @@ MODEL_ALIASES = {
 # - serve_args: --trust-remote-code is required by the -vllm layout. High-concurrency
 #   H100 kernel/cudagraph overrides from the card are omitted so the same command
 #   boots quickly (~70 s) on 24 GB cards (A10G/L4) as well as larger GPUs.
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "CohereLabs/cohere-transcribe-2.0-vllm",
     "served_name": "cohere",
     "image": "cr.hf.co/uv-scripts/cohere-transcribe-2-vllm:cohere-asr-v2",
@@ -243,6 +246,8 @@ def build_repro_command(args, model_id: str) -> str:
         parts.extend(["--transcript-mode", args.transcript_mode])
     if args.timestamps:
         parts.append("--timestamps")
+    if args.private:
+        parts.append("--private")
     if args.root:
         parts.extend(["--root", args.root])
     if args.concurrency != 16:
@@ -255,6 +260,50 @@ def build_repro_command(args, model_id: str) -> str:
     cmd = re.sub(r"hf_[A-Za-z0-9]{20,}", "hf_***", cmd)
     cmd = re.sub(r"://[^@\s]+@", "://***@", cmd)
     return cmd
+
+
+def ensure_private_output(output: str, is_repo_id: bool) -> None:
+    """Fail closed for --private before any GPU work.
+
+    A missing output is allowed: saturate's ParquetSink creates it private. An existing
+    public dataset repo or bucket is refused, since create_repo(exist_ok=True) cannot
+    change visibility; other Hub errors propagate so the run fails closed.
+    """
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, RepositoryNotFoundError
+
+    if is_repo_id:
+        kind, repo = "datasets", output
+    else:
+        match = re.match(r"^hf://(datasets|buckets)/([^/]+/[^/]+)", output)
+        if not match:
+            sys.exit(
+                "--private requires a Hub output (org/name, hf://datasets/org/name or "
+                "hf://buckets/org/name); local paths have no Hub visibility."
+            )
+        kind, repo = match.group(1), match.group(2)
+
+    api = HfApi()
+    if kind == "datasets":
+        try:
+            info = api.dataset_info(repo)
+        except RepositoryNotFoundError:
+            return  # the sink creates a missing output private
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "repo's visibility. Choose a new output or make that repo private."
+            )
+    else:
+        try:
+            info = api.bucket_info(repo)
+        except BucketNotFoundError:
+            return  # the sink creates a missing output private
+        if info.private is not True:
+            sys.exit(
+                f"{repo} already exists and is public; --private cannot change an existing "
+                "bucket's visibility. Choose a new bucket or make that bucket private."
+            )
 
 
 def write_card(args, model_id: str):
@@ -387,6 +436,11 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
         help="Re-admit files previously recorded as error rows",
     )
     ap.add_argument(
+        "--private",
+        action="store_true",
+        help="Require a private Hub output: refuse an existing public dataset repo or bucket",
+    )
+    ap.add_argument(
         "--shard",
         type=parse_shard,
         default=(0, 1),
@@ -411,6 +465,13 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
         ap.error("--max-files must be >= 1")
     if not (0.0 < args.gpu_memory_utilization <= 1.0):
         ap.error("--gpu-memory-utilization must be in (0, 1]")
+
+    is_repo_id = bool(
+        re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output)
+        and not os.path.exists(args.output)
+    )
+    if args.private:
+        ensure_private_output(args.output, is_repo_id)
 
     shard = args.shard
     model_id = resolve_model(args.model)
@@ -447,10 +508,6 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
         pump,
     )
 
-    is_repo_id = bool(
-        re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", args.output)
-        and not os.path.exists(args.output)
-    )
     output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
     glob_root = args.root if args.root is not None else derive_glob_root(args.input)
 
@@ -601,14 +658,31 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
             "--port",
             "8000",
         ]
-        with Engine(
-            model_id,
-            engine="vllm",
-            cmd=cmd,
-            boot_timeout=900,
-            ready_route=SERVING["route"],
-        ) as endpoint:
-            stats = run(endpoint)
+        with contextlib.ExitStack() as stack:
+            # compile_cache restores compiled kernels (code) from the bucket, so only set
+            # UV_SCRIPTS_COMPILE_CACHE to a bucket you trust.
+            cache_env = os.environ.get("UV_SCRIPTS_COMPILE_CACHE", "").strip()
+            if cache_env:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", FutureWarning)
+                        from saturate.labs.compile_cache import compile_cache, default_key
+
+                    location = None if cache_env.lower() in ("1", "true") else cache_env
+                    key = default_key("vllm", model_id, image=SERVING["image"])
+                    stack.enter_context(
+                        compile_cache(location, engine="vllm", key=key, save=False)
+                    )
+                except Exception as exc:  # opt-in cache must never break the run
+                    print(f"warning: UV_SCRIPTS_COMPILE_CACHE skipped: {exc}", file=sys.stderr)
+            with Engine(
+                model_id,
+                engine="vllm",
+                cmd=cmd,
+                boot_timeout=900,
+                ready_route=SERVING["route"],
+            ) as endpoint:
+                stats = run(endpoint)
 
     if is_repo_id and shard[0] == 0 and stats.rows_processed > 0:
         write_card(args, model_id)
