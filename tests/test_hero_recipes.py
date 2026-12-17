@@ -135,6 +135,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         lighton = _load_script("ocr/lighton-ocr3-saturate.py", "lighton_ocr3_sat_test")
         ovis = _load_script("ocr/ovis-ocr2-saturate.py", "ovis_ocr2_sat_test")
         xiaomi = _load_script("ocr/xiaomi-ocr-0-saturate.py", "xiaomi_ocr0_sat_test")
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_test")
         cohere = _load_script("transcription/cohere-transcribe-2-saturate.py", "cohere_sat_test")
         qwen = _load_script("video/qwen38-caption.py", "qwen38_cap_test")
 
@@ -188,12 +189,20 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             self.assertIn("ds:org/fresh-ovis", created)
             xiaomi.ensure_private_dataset("org/fresh-xiaomi")
             self.assertIn("ds:org/fresh-xiaomi", created)
+            paddle_sat.ensure_private_output("hf://datasets/org/fresh-paddle/data")
+            self.assertIn("ds:org/fresh-paddle", created)
+            paddle_sat.ensure_private_output("hf://buckets/org/fresh-paddle-bkt/preds")
+            self.assertIn("b:org/fresh-paddle-bkt", created)
             with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
                 lighton.ensure_private_dataset("org/gated")
+            with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
+                paddle_sat.ensure_private_output("hf://datasets/org/gated/data")
             with self.assertRaises(SystemExit):
                 ovis.ensure_private_dataset("org/pub")
             with self.assertRaises(SystemExit):
                 xiaomi.ensure_private_dataset("org/pub")
+            with self.assertRaises(SystemExit):
+                paddle_sat.ensure_private_output("/tmp/local-paddle")
 
             cohere.ensure_private_output("hf://buckets/org/fresh-bucket/out", False)
             self.assertIn("b:org/fresh-bucket", created)
@@ -343,6 +352,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             "ocr/lighton-ocr3-saturate.py",
             "ocr/ovis-ocr2-saturate.py",
             "ocr/xiaomi-ocr-0-saturate.py",
+            "ocr/paddleocr-vl-1.8-saturate.py",
             "transcription/cohere-transcribe-2-saturate.py",
             "embeddings/generate-embeddings-saturate.py",
             "video/qwen38-caption.py",
