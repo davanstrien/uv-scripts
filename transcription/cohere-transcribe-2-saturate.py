@@ -9,6 +9,7 @@
 # flavor = "a10g-small"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
+# env = { UV_SCRIPTS_COMPILE_CACHE = "hf://buckets/uv-scripts/compile-cache" }
 #
 # [tool.uv-scripts]
 # maintenance = "active"

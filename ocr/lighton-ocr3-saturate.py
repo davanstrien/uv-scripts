@@ -13,6 +13,7 @@
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
+# env = { UV_SCRIPTS_COMPILE_CACHE = "hf://buckets/uv-scripts/compile-cache" }
 # ///
 """
 Convert document images to markdown (or layout blocks) using LightOnOCR-3 via saturate.
