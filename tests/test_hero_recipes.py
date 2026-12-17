@@ -194,6 +194,53 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 qwen.ensure_private_output("org/bare-is-local")
 
+    def test_compile_cache_setup_failure_fails_open_while_engine_error_propagates(self) -> None:
+        """Verify the ExitStack compile_cache pattern in all 4 vLLM hero scripts fails open on cache error
+        without swallowing Engine/pump exceptions, and passes save=False."""
+        import ast
+
+        vllm_scripts = (
+            "ocr/lighton-ocr3-saturate.py",
+            "transcription/cohere-transcribe-2-saturate.py",
+            "embeddings/generate-embeddings-saturate.py",
+            "video/qwen38-caption.py",
+        )
+        for rel in vllm_scripts:
+            with self.subTest(script=rel):
+                src = (ROOT / rel).read_text(encoding="utf-8")
+                tree = ast.parse(src, filename=rel)
+                # Confirm `compile_cache(..., save=False)` is called inside a try/except,
+                # and `with Engine(...)` is NOT inside that same try body.
+                cc_tries = []
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Try):
+                        calls = [
+                            n for n in ast.walk(ast.Module(body=node.body, type_ignores=[]))
+                            if isinstance(n, ast.Call)
+                        ]
+                        cc_calls = [
+                            c for c in calls
+                            if (isinstance(c.func, ast.Name) and c.func.id == "compile_cache")
+                        ]
+                        if cc_calls:
+                            cc_tries.append((node, cc_calls))
+                self.assertEqual(len(cc_tries), 1, f"{rel} should have exactly one fail-open compile_cache try block")
+                try_node, cc_calls = cc_tries[0]
+                for call in cc_calls:
+                    save_kws = [kw for kw in call.keywords if kw.arg == "save"]
+                    self.assertTrue(
+                        save_kws and isinstance(save_kws[0].value, ast.Constant) and save_kws[0].value.value is False,
+                        f"{rel} must pass save=False to compile_cache",
+                    )
+                # Engine(...) / pump(...) MUST NOT live inside the fail-open try body
+                inner_names = {
+                    n.func.id
+                    for n in ast.walk(ast.Module(body=try_node.body, type_ignores=[]))
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                }
+                self.assertNotIn("Engine", inner_names, f"{rel} wraps Engine inside fail-open compile_cache try!")
+                self.assertNotIn("pump", inner_names, f"{rel} wraps pump inside fail-open compile_cache try!")
+
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):
     def test_lint_recipes_typecheck_real_pure_python_pep723_script(self) -> None:
