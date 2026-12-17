@@ -315,6 +315,9 @@ def main():
             extra_args=[
                 "--allowed-local-media-path", str(input_root),
                 "--max-model-len", str(args.max_model_len),
+                # Bound max_num_seqs so vLLM 0.32's default (1024) doesn't exceed available
+                # Mamba cache blocks on 80-96 GB GPUs (rtx-pro-6000 / a100-large).
+                "--max-num-seqs", str(max(16, args.window_max)),
                 # Model card's video flag. vLLM 0.32 then samples at the model's
                 # default 2 fps (a 60 s clip -> 119 frames). Do NOT also pass
                 # --mm-processor-kwargs '{"fps": ..., "do_sample_frames": true}':

@@ -150,7 +150,7 @@ Every dataset recipe takes `INPUT_DATASET OUTPUT_DATASET` as positional argument
 | `--image-column` | Input image column (default `image`) | |
 | `--output-column` | Output column (default `markdown`; `extraction` for lift and LFM2 extract) | Not the `-saturate.py` recipes or `pp-doclayout.py` (fixed `layout` column) |
 | `--overwrite` | Replace the output column if the input already has it. Without it the script stops | Not the `-saturate.py` recipes |
-| `--private` | Make the output dataset private | Non-saturate dataset recipes plus `lighton-ocr3-saturate.py` and `unlimited-ocr2-saturate.py` (fail-closed against existing public outputs) |
+| `--private` | Make the output dataset private | Non-saturate dataset recipes plus `lighton-ocr3-saturate.py`, `unlimited-ocr2-saturate.py`, `xiaomi-ocr-0-saturate.py`, and `ovis-ocr2-saturate.py` (fail-closed against existing public outputs) |
 | `--batch-size` | Images per batch (default 8 or 16 for the OCR recipes) | Not `tesseract-ocr.py`, `ocria-nano.py`, `pp-ocrv6.py` or the `-saturate.py` recipes |
 | `--max-model-len`, `--max-tokens`, `--gpu-memory-utilization` | vLLM engine limits | Most vLLM recipes |
 | `--config NAME`, `--create-pr` | Push the output as a named config, as a pull request | Most dataset recipes. Used to compare models in one repo ([Scaling up](#scaling-up)). In `-saturate.py`, `--config` selects the input config |
