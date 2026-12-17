@@ -275,6 +275,14 @@ ds.push_to_hub(f"buckets/{out_bucket}/data")
         diags_bp, _ = self._lint("data-processing/opt.py", bucket_push)
         self.assertFalse(any(d.code == "UVJ004" for d in diags_bp))
 
+        # Mixed conditional destination (`buckets/...` or `org/dataset`) MUST still trigger UVJ004
+        mixed_push = bucket_push.replace(
+            'ds.push_to_hub(f"buckets/{out_bucket}/data")',
+            'ds.push_to_hub(f"buckets/{out_bucket}/data" if use_bucket else "org/dataset")',
+        )
+        diags_mp, _ = self._lint("data-processing/mixed.py", mixed_push)
+        self.assertTrue(any(d.code == "UVJ004" and d.severity == "error" for d in diags_mp))
+
     def test_uvj005_smoke_flags_ast_only(self) -> None:
         with_max_videos = CLEAN_SATURATE_SCRIPT.replace("--max-samples", "--max-videos")
         diags, _ = self._lint("video/marlin.py", with_max_videos)

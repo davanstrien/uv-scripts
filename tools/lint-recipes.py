@@ -223,16 +223,11 @@ def saturate_spec_allows_below_min(spec: str, minimum: tuple[int, int, int] = MI
         elif op == "<=":
             if ver < minimum:
                 upper_blocks_min = True
-            elif not has_pin_or_floor:
-                # Alone (e.g. `<=0.3.7`), still allows versions below minimum unless paired with a floor.
-                pass
 
     if upper_blocks_min:
         return True
     if not has_pin_or_floor or lower is None:
         return any(c.startswith(("<", "<=")) for c in clauses)
-    if lower_inclusive:
-        return lower < minimum
     return lower < minimum
 
 

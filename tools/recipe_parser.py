@@ -225,15 +225,12 @@ def _render_stringish(node: ast.AST) -> str | None:
     return None
 
 
-def _expr_references_bucket_target(node: ast.AST) -> bool:
+def _is_strictly_bucket_target(node: ast.AST) -> bool:
+    """True only when every branch of `node` is demonstrably a `buckets/` or `hf://buckets/` target."""
+    if isinstance(node, ast.IfExp):
+        return _is_strictly_bucket_target(node.body) and _is_strictly_bucket_target(node.orelse)
     rendered = _render_stringish(node)
-    if rendered is not None and (rendered.startswith("buckets/") or "hf://buckets/" in rendered):
-        return True
-    for sub in ast.walk(node):
-        r = _render_stringish(sub)
-        if r is not None and (r.startswith("buckets/") or "hf://buckets/" in r):
-            return True
-    return False
+    return rendered is not None and (rendered.startswith("buckets/") or rendered.startswith("hf://buckets/"))
 
 
 def _expr_mentions_any_name(node: ast.AST, names: set[str]) -> bool:
@@ -393,7 +390,7 @@ def parse_recipe(path: Path, *, root: Path) -> ParsedRecipe:
                         if kw.arg == "repo_id":
                             target_arg = kw.value
                             break
-                if cname == "push_to_hub" and target_arg is not None and _expr_references_bucket_target(target_arg):
+                if cname == "push_to_hub" and target_arg is not None and _is_strictly_bucket_target(target_arg):
                     parsed.bucket_writes.add("push_to_hub(buckets/)")
                 else:
                     parsed.repo_writes.add(cname)
