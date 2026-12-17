@@ -16,7 +16,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Non-recipe top-level folders (matches tools/recipe-status.py + org-card Space).
+# Non-recipe top-level folders (matches tools/recipe-status.py + org-card Space + local-only agent-traces).
 NOT_RECIPE_FOLDERS = frozenset(
     {
         "tools",
@@ -25,6 +25,7 @@ NOT_RECIPE_FOLDERS = frozenset(
         "maintenance",
         "run-on-jobs",
         "org-card",
+        "agent-traces",  # local-introspection scripts run with plain `uv run`, not HF Jobs
     }
 )
 
@@ -224,10 +225,14 @@ def _render_stringish(node: ast.AST) -> str | None:
     return None
 
 
-def _contains_jobs_claim(node: ast.AST) -> bool:
+def _expr_references_bucket_target(node: ast.AST) -> bool:
     rendered = _render_stringish(node)
-    if rendered is not None:
-        return "Produced on [Hugging Face Jobs]" in rendered or "Produced on HF Jobs" in rendered
+    if rendered is not None and (rendered.startswith("buckets/") or "hf://buckets/" in rendered):
+        return True
+    for sub in ast.walk(node):
+        r = _render_stringish(sub)
+        if r is not None and (r.startswith("buckets/") or "hf://buckets/" in r):
+            return True
     return False
 
 
@@ -316,8 +321,10 @@ def parse_recipe(path: Path, *, root: Path) -> ParsedRecipe:
 
     try:
         tree = ast.parse(text, filename=rel)
-    except SyntaxError as exc:
-        parsed.syntax_error = (exc.lineno or 1, exc.msg)
+    except (SyntaxError, ValueError) as exc:
+        lineno = getattr(exc, "lineno", None) or 1
+        msg = getattr(exc, "msg", None) or str(exc)
+        parsed.syntax_error = (lineno, msg)
         return parsed
 
     parsed.ignores = parse_comment_ignores(text)
@@ -379,7 +386,17 @@ def parse_recipe(path: Path, *, root: Path) -> ParsedRecipe:
                     if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("-"):
                         parsed.cli_flags.setdefault(arg.value, getattr(arg, "lineno", 1))
             if cname in HUB_REPO_WRITE_FUNCS:
-                parsed.repo_writes.add(cname)
+                # `dataset.push_to_hub("buckets/...")` writes to an HF Bucket, not a Hub repo.
+                target_arg: ast.AST | None = node.args[0] if node.args else None
+                if target_arg is None:
+                    for kw in node.keywords:
+                        if kw.arg == "repo_id":
+                            target_arg = kw.value
+                            break
+                if cname == "push_to_hub" and target_arg is not None and _expr_references_bucket_target(target_arg):
+                    parsed.bucket_writes.add("push_to_hub(buckets/)")
+                else:
+                    parsed.repo_writes.add(cname)
             if cname in HUB_BUCKET_WRITE_FUNCS:
                 parsed.bucket_writes.add(cname)
             if cname in DATASET_OUTPUT_SINKS:

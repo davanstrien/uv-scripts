@@ -258,6 +258,23 @@ HfApi().create_bucket("u/b", private=True, exist_ok=True)
         diags_b, _ = self._lint("object-detection/bucket_only.py", bucket_doc)
         self.assertFalse(any(d.code == "UVJ004" for d in diags_b))
 
+        # Bucket-only script using dataset.push_to_hub("buckets/...") (like optimize-parquet.py) -> NO UVJ004
+        bucket_push = """\
+# /// script
+# dependencies = ["datasets"]
+#
+# [tool.hf-jobs]
+# flavor = "cpu-upgrade"
+# timeout = "1h"
+# ///
+import argparse
+p = argparse.ArgumentParser()
+p.add_argument("--max-samples", type=int)
+ds.push_to_hub(f"buckets/{out_bucket}/data")
+"""
+        diags_bp, _ = self._lint("data-processing/opt.py", bucket_push)
+        self.assertFalse(any(d.code == "UVJ004" for d in diags_bp))
+
     def test_uvj005_smoke_flags_ast_only(self) -> None:
         with_max_videos = CLEAN_SATURATE_SCRIPT.replace("--max-samples", "--max-videos")
         diags, _ = self._lint("video/marlin.py", with_max_videos)
@@ -271,6 +288,8 @@ HfApi().create_bucket("u/b", private=True, exist_ok=True)
         self.assertFalse(lint_recipes.saturate_spec_allows_below_min("saturate[hf]!=0.3.4,>=0.3.7"))
         self.assertFalse(lint_recipes.saturate_spec_allows_below_min("saturate[hf]>=0.3.4,==0.3.7"))
         self.assertTrue(lint_recipes.saturate_spec_allows_below_min("saturate[hf]<0.3.7"))
+        self.assertTrue(lint_recipes.saturate_spec_allows_below_min("saturate[hf]<=0.3.7"))
+        self.assertTrue(lint_recipes.saturate_spec_allows_below_min("saturate[hf]>0.3.6"))
         self.assertTrue(lint_recipes.saturate_spec_allows_below_min("saturate[hf]==0.3.5"))
         self.assertTrue(lint_recipes.saturate_spec_allows_below_min("saturate[hf]>=0.3.4,<0.4.0"))
 
@@ -417,6 +436,22 @@ class GitDiscoveryAndRepoConsistencyTests(unittest.TestCase):
 
         for folder in sorted(sync_folders):
             self.assertNotIn(folder, recipe_parser.NOT_RECIPE_FOLDERS)
+
+    def test_base_errors_and_whole_repo_smoke_no_crash(self) -> None:
+        # Empty --base and conflicting flags exit cleanly with rc=2 (never lint whole repo)
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            self.assertEqual(lint_recipes.main(["--base", ""], root=ROOT), 2)
+            self.assertEqual(lint_recipes.main(["--changed", "ocr/tesseract-ocr.py"], root=ROOT), 2)
+            self.assertEqual(lint_recipes.main(["--base", "nonexistent-ref-xyz"], root=ROOT), 2)
+
+        # Agent-traces local scripts are excluded from HF Jobs recipe discovery
+        self.assertIn("agent-traces", recipe_parser.NOT_RECIPE_FOLDERS)
+
+        # Smoke-lint every checked-in recipe in the repo without raising any uncaught exception
+        for p in recipe_parser.list_all_recipe_paths(ROOT):
+            diags, _ = lint_recipes.lint_script(p, root=ROOT)
+            self.assertIsInstance(diags, list)
 
 
 if __name__ == "__main__":

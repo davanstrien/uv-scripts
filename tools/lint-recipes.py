@@ -95,6 +95,7 @@ VALID_HF_JOBS_KEYS = frozenset(
     }
 )
 
+# Verified against `hf jobs uv run --help` on huggingface_hub / hf CLI v2.7.0.
 HF_UV_RESERVED_FLAGS = frozenset(
     {
         "--image",
@@ -125,6 +126,7 @@ HF_UV_RESERVED_FLAGS = frozenset(
         "--namespace",
         "--with",
         "--python",
+        "-p",
         "--format",
         "--json",
         "--quiet",
@@ -221,14 +223,17 @@ def saturate_spec_allows_below_min(spec: str, minimum: tuple[int, int, int] = MI
         elif op == "<=":
             if ver < minimum:
                 upper_blocks_min = True
+            elif not has_pin_or_floor:
+                # Alone (e.g. `<=0.3.7`), still allows versions below minimum unless paired with a floor.
+                pass
 
     if upper_blocks_min:
         return True
     if not has_pin_or_floor or lower is None:
-        return False
+        return any(c.startswith(("<", "<=")) for c in clauses)
     if lower_inclusive:
         return lower < minimum
-    return lower < (minimum[0], minimum[1], max(0, minimum[2] - 1))
+    return lower < minimum
 
 
 def lint_parsed(
@@ -526,17 +531,27 @@ def _parse_git_name_status_z(raw: bytes) -> list[str]:
 
 
 def discover_scripts(targets: list[str], *, root: Path, base: str | None) -> list[Path]:
-    if base:
+    if base is not None:
+        if not base.strip():
+            raise ValueError("`--base` requires a nonempty git ref")
         diff_range = f"{base}...HEAD" if base != "WORKTREE" else "HEAD"
-        raw = subprocess.check_output(
-            ["git", "-C", str(root), "diff", "--name-status", "-z", "--diff-filter=AMR", diff_range]
-        )
-        rel_paths = _parse_git_name_status_z(raw)
-        if base == "WORKTREE":
-            untracked = subprocess.check_output(
-                ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"]
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(root), "diff", "--name-status", "-z", "--diff-filter=AMR", diff_range],
+                stderr=subprocess.PIPE,
             )
-            rel_paths.extend(t.decode("utf-8", errors="surrogateescape") for t in untracked.split(b"\x00") if t)
+            rel_paths = _parse_git_name_status_z(raw)
+            if base == "WORKTREE":
+                untracked = subprocess.check_output(
+                    ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"],
+                    stderr=subprocess.PIPE,
+                )
+                rel_paths.extend(t.decode("utf-8", errors="surrogateescape") for t in untracked.split(b"\x00") if t)
+        except FileNotFoundError as exc:
+            raise RuntimeError("`git` not found on PATH; cannot discover changed scripts") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"git diff failed for {diff_range!r}: {detail or exc}") from exc
         return sorted({root / rp for rp in rel_paths if is_recipe_path(root / rp, root)})
     if targets:
         out_paths: list[Path] = []
@@ -565,8 +580,19 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:
     ap.add_argument("--strict", action="store_true", help="Fail on warnings as well as errors")
     args = ap.parse_args(argv)
 
+    if args.changed and args.base is not None:
+        print("Error: --changed and --base cannot be used together", file=sys.stderr)
+        return 2
+    if (args.changed or args.base is not None) and args.paths:
+        print("Error: positional paths cannot be combined with --changed or --base", file=sys.stderr)
+        return 2
+
     base = "WORKTREE" if args.changed else args.base
-    scripts = discover_scripts(args.paths, root=root, base=base)
+    try:
+        scripts = discover_scripts(args.paths, root=root, base=base)
+    except (ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     all_diags: list[Diagnostic] = []
     typecheck_reports: list[dict] = []
     skipped_frozen = 0

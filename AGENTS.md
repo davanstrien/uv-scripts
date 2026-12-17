@@ -46,7 +46,7 @@ images break, smoke-test records — is in **[MAINTAINING.md](MAINTAINING.md)**.
 image, add a dependency to an image-mode recipe, or retire a recipe. The procedures are in the
 `maintain-recipes` skill (`.claude/skills/maintain-recipes/`).
 
-Before opening a PR that adds or modifies a recipe, run the static recipe validator locally (`python3 tools/lint-recipes.py --changed`, or pass `--dry-run` / `--typecheck` for `hf jobs uv run --dry-run` and `ty` checks). CI runs `tools/lint-recipes.py --base <base-sha>` automatically on pull requests.
+Before opening a PR that adds or modifies a recipe, run the static recipe validator locally (`python3 tools/lint-recipes.py --changed`, or pass `--dry-run` / `--typecheck` for `hf jobs uv run --dry-run` and `ty` checks). CI runs `tools/lint-recipes.py --base <base-sha>` automatically on pull requests. New or edited Hub-writing recipes should expose `--private` (and verify `.private` fail-closed when creating repos) and avoid CLI flags that collide with `hf jobs uv run` (`hf jobs uv run --help`).
 
 ## Script conventions
 
