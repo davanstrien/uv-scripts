@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0"
+# image = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -24,10 +24,10 @@ Companion to `paddleocr-vl-1.8.py` built for large datasets and Storage Buckets:
 - Automatically converts native OTSL table tokens (`<fcel>`, `<ecel>`, `<lcel>`,
   `<ucel>`, `<xcel>`, `<ched>`, `<rhed>`, `<nl>`) emitted by `Table Recognition:` into
   bounded HTML `<table>` markup.
-- Measured on dense 1768-1929 Encyclopaedia Britannica pages (2026-12-17):
-  1.01-1.14 pages/s compute (18.6-19.2 crops/s, ~7,000-7,300 tok/s, ~$0.24-$0.27/1k compute;
-  0.97 pg/s steady wall-clock ≈ $0.30/1k billed on multi-wave shards) on `a10g-small`,
-  and 2.32 pages/s (40.1 crops/s, 15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
+- Measured on 256 dense 1768-1929 Encyclopaedia Britannica pages (4,221 crops,
+  `1.8-vllm-0.34.0`, 2026-12-18): 1.11 pages/s compute (19.2 crops/s, 7,737 tok/s,
+  ~$0.25/1k compute) on `a10g-small`, and 2.95 pages/s compute (61.8 crops/s,
+  25,047 tok/s, ~$0.25/1k compute) on a single `rtx-pro-6000` with 4 API servers.
 
 Output contract (`data/part-*.parquet` for Hub dataset repos, or `<output>/part-*.parquet`
 for bucket/local URIs): one row per page with schema:
@@ -104,7 +104,7 @@ SERVING: dict[str, Any] = {
     "model": "PaddlePaddle/PaddleOCR-VL-1.8",
     "revision": "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
     "layout_model": "PaddlePaddle/PP-DocLayoutV4",
-    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0",
     "context": 8192,
     "gpu_memory_utilization": 0.80,
     "serve_args": [
