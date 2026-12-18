@@ -8,10 +8,13 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0"
+# image = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
+#
+# [tool.uv-scripts]
+# maintenance = "active"
 # ///
 """
 Convert document images to structured Markdown using PaddleOCR-VL-1.8 (two-stage pipeline).
@@ -23,7 +26,7 @@ by per-region recognition against an in-job `vllm serve` instance of
 LaTeX formulas, and image placeholders, plus optional parsed layout blocks JSON.
 
 Run on HF Jobs. Its [tool.hf-jobs] header declares the public `cr.hf.co/uv-scripts/paddleocr-vl-1.8`
-runtime image (`vllm/vllm-openai:v0.30.0` plus an isolated `/opt/paddle` venv holding
+runtime image (`vllm/vllm-openai:v0.34.0` plus an isolated `/opt/paddle` venv holding
 `paddlepaddle-gpu==3.4.0` cu129 and `paddleocr[doc-parser]==3.8.0`), GPU flavor, and `HF_TOKEN`
 secret (`hf` CLI 1.32+). Flags on the command line override the header:
 
@@ -54,9 +57,12 @@ Image: https://huggingface.co/containers/uv-scripts/paddleocr-vl-1.8 (Dockerfile
     (all off by default per the model card CLI; enable with flags).
   - `PADDLE_PDX_MODEL_SOURCE=huggingface` pulls `PP-DocLayoutV4` from Hugging Face Hub (~137 MB).
 - Deviations from card:
-  - Served on stock `vllm/vllm-openai:v0.30.0` (the card uses `v0.19.0` inside Baidu's Docker image).
-  - House serve flags added: `--limit-mm-per-prompt '{"image": 1}'`, `--max-model-len 16384`,
-    and `--gpu-memory-utilization 0.7` (leaves VRAM headroom for GPU `PP-DocLayoutV4` on 24 GB GPUs).
+  - Served on stock `vllm/vllm-openai:v0.34.0` (the card uses `v0.19.0` inside Baidu's Docker image;
+    `v0.33+` adds batched PaddleOCR-VL vision encoding, and `v0.31+` requires
+    `--trust-request-mm-kwargs` for PaddleOCR's per-request `mm_processor_kwargs`).
+  - House serve flags added: `--trust-request-mm-kwargs`, `--limit-mm-per-prompt '{"image": 1}'`,
+    `--max-model-len 16384`, and `--gpu-memory-utilization 0.7` (leaves VRAM headroom for GPU
+    `PP-DocLayoutV4` on 24 GB GPUs).
   - CUDA 12.9 PaddlePaddle wheel (`3.4.0`) supports Ampere (`a10g`), Ada (`l4`/`l40s`), Hopper
     (`h100`), and Blackwell (`rtx-pro-6000`).
 """
@@ -89,7 +95,7 @@ logger = logging.getLogger(__name__)
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8.py"
 DEFAULT_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 SERVED_MODEL_NAME = "PaddleOCR-VL-1.8-0.9B"
-IMAGE = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0"
+IMAGE = "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0"
 DEFAULT_PADDLE_PYTHON = "/opt/paddle/bin/python"
 
 # Region labels PaddleOCR-VL-1.8.yaml drops from res.markdown by default even though Stage 2
@@ -486,6 +492,7 @@ def vllm_server(
         "--served-model-name",
         SERVED_MODEL_NAME,
         "--trust-remote-code",
+        "--trust-request-mm-kwargs",  # required by vLLM >= 0.31 (#58830) for PaddleOCR's mm_processor_kwargs
         "--max-model-len",
         str(max_model_len),
         "--max-num-batched-tokens",
@@ -966,8 +973,9 @@ def main() -> None:
                         tmpdir,
                     )
 
-                    valid_indices = [i for i, p in enumerate(batch_paths) if p is not None]
-                    valid_paths = [batch_paths[i] for i in valid_indices]
+                    valid_pairs = [(i, p) for i, p in enumerate(batch_paths) if p is not None]
+                    valid_indices = [i for i, _ in valid_pairs]
+                    valid_paths = [p for _, p in valid_pairs]
                     batch_md = ["[OCR ERROR]"] * len(batch_paths)
                     batch_blk = ["[]"] * len(batch_paths)
                     n_failed += len(batch_paths) - len(valid_indices)

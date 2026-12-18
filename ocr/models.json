@@ -255,18 +255,18 @@
     "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
     "params": "0.9B (+ PP-DocLayoutV4)",
     "backend": "paddleocr[doc-parser] + in-job vllm serve",
-    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0",
     "task": "ocr (two-stage document parsing)",
     "output": "structured markdown (headings, HTML tables, LaTeX formulas, image boxes); --save-blocks adds layout_blocks JSON",
     "license": "apache-2.0",
-    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve (v0.30.0; card uses v0.19.0). Card page-level scores (run with --use-layout-deform): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0 (stock vllm/vllm-openai:v0.30.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
+    "notes": "Official two-stage PaddleOCR-VL-1.8 pipeline: PP-DocLayoutV4 (quad boxes, optional --use-layout-deform rectification, D2RO reading order) + per-region recognition against in-job vllm serve (v0.34.0; card uses v0.19.0). Card page-level scores (run with --use-layout-deform): 97.44 OmniDocBench v1.6, 94.67 Real5, 91.02 MDPBench (17 langs), 91.18 Wild, 0.868 CMLOCRBench. Runs on public cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0 (stock vllm/vllm-openai:v0.34.0 + isolated /opt/paddle venv with cu129 paddlepaddle-gpu 3.4.0 supporting Ampere through Blackwell; Dockerfile in images/paddleocr-vl-1.8/).",
     "languages": {
       "evidence": "multilingual-unspecified",
       "notes": "Card does not state a total language count. Evaluates 17-language MDPBench (91.02) and 8 named Chinese ethnic-minority languages on CMLOCRBench (0.868: Tibetan, traditional Mongolian script, Uyghur, Kazakh, Liangshan Standard Yi, Korean, Zhuang, Bai), plus rare Chinese characters and ancient Chinese books; no full per-language table."
     },
     "support": "core",
     "jobs": {
-      "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+      "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0",
       "flavor": "a10g-small",
       "timeout": "4h",
       "secrets": [
