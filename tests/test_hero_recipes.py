@@ -524,6 +524,45 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertIsInstance(res, FakePILImg)
         self.assertEqual(len(decoded_calls), 1)
 
+    def test_paddle_saturate_otsl_to_html_conversion(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_otsl_test")
+
+        # 1. Native OTSL with headers, colspan (<lcel>), rowspan (<ucel>), 2D span (<xcel>), and HTML escaping
+        otsl = (
+            "<ched>Depth &amp; <15><lcel><ched>B<nl>"
+            "<fcel>1<fcel>2<ucel><nl>"
+            "<fcel>Block<lcel><ecel><nl>"
+            "<ucel><xcel><fcel>End<nl>"
+        )
+        out = paddle_sat.otsl_to_html(otsl)
+        self.assertEqual(
+            out,
+            "<table><tbody>"
+            '<tr><th colspan="2">Depth &amp;amp; &lt;15&gt;</th><th rowspan="2">B</th></tr>'
+            "<tr><td>1</td><td>2</td></tr>"
+            '<tr><td colspan="2" rowspan="2">Block</td><td></td></tr>'
+            "<tr><td>End</td></tr>"
+            "</tbody></table>",
+        )
+
+        # 2. Impossible boundary spans (lcel at col 0, ucel at row 0) sanitize cleanly to empty cells
+        bad_bounds = "<lcel>bad<ucel>bad2<nl><xcel><fcel>ok<nl>"
+        out_bad = paddle_sat.otsl_to_html(bad_bounds)
+        self.assertNotIn("<lcel", out_bad)
+        self.assertNotIn("<ucel", out_bad)
+        self.assertIn("<td>ok</td>", out_bad)
+
+        # 3. Existing HTML <table> and plain prose pass through untouched
+        html_tbl = "<table><tr><td>already</td></tr></table>"
+        self.assertEqual(paddle_sat.postprocess_block_text("table", html_tbl), html_tbl)
+        self.assertEqual(paddle_sat.postprocess_block_text("text", "<fcel>literal"), "<fcel>literal")
+
+        # 4. Runaway OTSL table is bounded by MAX_TABLE_ROWS / MAX_TABLE_COLS
+        huge = "".join("<fcel>x" * 60 + "<nl>" for _ in range(150))
+        out_huge = paddle_sat.otsl_to_html(huge)
+        self.assertEqual(out_huge.count("<tr>"), paddle_sat.MAX_TABLE_ROWS)
+        self.assertEqual(out_huge.split("</tr>", 1)[0].count("<td>"), paddle_sat.MAX_TABLE_COLS)
+
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):
     def test_lint_recipes_typecheck_real_pure_python_pep723_script(self) -> None:

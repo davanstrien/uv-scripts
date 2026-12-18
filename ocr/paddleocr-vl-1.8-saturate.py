@@ -17,24 +17,29 @@ Decoupled two-stage PaddleOCR-VL-1.8 batch OCR via saturate (PP-DocLayoutV4 + vL
 Companion to `paddleocr-vl-1.8.py` built for large datasets and Storage Buckets:
 - Runs `PP-DocLayoutV4` in a persistent GPU worker (batched) and drives all detected
   region crops through an in-job `vllm serve` instance via `saturate`'s adaptive
-  concurrency (`Auto()`), streaming pages to disk in bounded waves (`--wave-size 64`)
-  so RAM and `/tmp` disk stay flat at any archive size.
-- Measured on 50 dense 1768-1929 Encyclopaedia Britannica pages (745 crops, 2026-12-17):
-  1.14 pages/s (18.6 crops/s, 7,083 tok/s, ~$0.24/1k pages) on `a10g-small` (+65%
-  faster than sequential `paddleocr-vl-1.8.py`), and 2.32 pages/s (40.1 crops/s,
-  15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
+  concurrency (`Auto()`), double-buffering BMP page waves (`--wave-size 64`) in a
+  background thread so CPU/network staging overlaps GPU OCR while RAM and `/tmp` disk
+  stay flat at any archive size.
+- Automatically converts native OTSL table tokens (`<fcel>`, `<ecel>`, `<lcel>`,
+  `<ucel>`, `<xcel>`, `<ched>`, `<rhed>`, `<nl>`) emitted by `Table Recognition:` into
+  bounded HTML `<table>` markup.
+- Measured on dense 1768-1929 Encyclopaedia Britannica pages (2026-12-17):
+  1.10-1.14 pages/s compute (18.6-19.2 crops/s, ~7,200 tok/s, ~$0.24-$0.27/1k compute)
+  on `a10g-small` (+65% faster than sequential `paddleocr-vl-1.8.py`), and 2.32 pages/s
+  (40.1 crops/s, 15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
 
 Output contract (`data/part-*.parquet` for Hub dataset repos, or `<output>/part-*.parquet`
 for bucket/local URIs): one row per page with schema:
-  `{id, error, markdown, search_text, layout_blocks, page_width, page_height, n_blocks, truncated_blocks, model, prompt_tokens, completion_tokens}`
+  `{id, error, markdown, layout_blocks, page_width, page_height, n_blocks, truncated_blocks, empty_blocks, model, prompt_tokens, completion_tokens}`
 - `markdown`: body-only Markdown (default omits `header`/`footer`/`number`; keep any text
   label with `--keep-labels` — `image`/`figure`/`seal`/`chart` regions are layout-only and
   not OCR'd).
-- `search_text`: `markdown` with historical long-s `ſ` normalized to `s`.
 - `layout_blocks`: JSON list of `{block_id, label, bbox, score, text, finish_reason}` where
   `bbox` (`[x0, y0, x1, y1]`) is in the processed page's pixel space (`page_width × page_height`,
-  bounded by `--longest-edge`).
+  bounded by `--longest-edge`). Downstream pipelines needing role-separated or normalized
+  search views should derive them directly from `layout_blocks`.
 - `truncated_blocks`: count of OCR crops on that page that hit `--max-tokens` (`finish_reason == "length"`).
+- `empty_blocks`: count of OCR'd non-image crops on that page that returned empty text.
 - `error`: non-null if image decode, layout, or any OCR crop failed on that page. Read with
   `saturate.read_output` (keeps one row per id, preferring success over an earlier error);
   `datasets.load_dataset(<output>, data_dir="data")` returns all records including prior
@@ -66,10 +71,12 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import html
 import io
 import json
 import math
 import os
+import queue
 import re
 import select
 import shlex
@@ -77,8 +84,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +114,7 @@ SERVING: dict[str, Any] = {
     ],
     "api_servers": 4,
     "api_servers_min_cores": 12,
-    "max_tokens": 1536,
+    "max_tokens": 2048,
     "temperature": 0.0,
     "repetition_penalty": 1.05,
     "longest_edge": 2400,
@@ -115,6 +124,14 @@ SERVING: dict[str, Any] = {
 
 IMAGE_ONLY_LABELS = frozenset({"image", "figure", "seal", "chart"})
 DEFAULT_BODY_IGNORE = frozenset({"header", "footer", "number", "header_image", "footer_image"})
+MAX_TABLE_ROWS = 120
+MAX_TABLE_COLS = 40
+MAX_TABLE_SPAN = 20
+_OTSL_TOKEN_RE = re.compile(
+    r"<(fcel|ecel|lcel|ucel|xcel|ched|rhed|corn|srow|nl)\s*/?>",
+    re.IGNORECASE,
+)
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # Persistent GPU layout worker running inside the image's /opt/paddle venv.
 # Duplicates fd 1 into a private protocol stream and redirects fd 1 -> stderr so stray
@@ -347,6 +364,121 @@ def prompt_for_label(label: str) -> str:
     return "OCR:"
 
 
+def otsl_to_html(text: str) -> str:
+    """Convert native OTSL table markup (`<fcel>...<nl>`) to bounded HTML `<table>`.
+
+    Leaves non-OTSL strings (including already-rendered HTML `<table>`) unchanged.
+    Enforces `MAX_TABLE_ROWS`/`MAX_TABLE_COLS`/`MAX_TABLE_SPAN` so runaway grids stay bounded.
+    """
+    raw = text or ""
+    if not _OTSL_TOKEN_RE.search(raw):
+        return raw
+    if "<table" in raw.lower() or "<tr" in raw.lower():
+        return raw
+
+    toks = list(_OTSL_TOKEN_RE.finditer(raw))
+    rows: list[list[tuple[str, str]]] = []
+    cur_row: list[tuple[str, str]] = []
+    for idx, match in enumerate(toks):
+        tag = match.group(1).lower()
+        end = toks[idx + 1].start() if (idx + 1) < len(toks) else len(raw)
+        if tag == "nl":
+            if cur_row:
+                rows.append(cur_row)
+                cur_row = []
+                if len(rows) >= MAX_TABLE_ROWS:
+                    break
+            continue
+        val = _CTRL_RE.sub("", " ".join(raw[match.end() : end].split()))
+        cur_row.append((tag, val))
+    if cur_row and len(rows) < MAX_TABLE_ROWS:
+        rows.append(cur_row)
+    if not rows:
+        return ""
+
+    n_rows = len(rows)
+    n_cols = max(1, min(max(len(r) for r in rows), MAX_TABLE_COLS))
+    grid: list[list[tuple[str, str]]] = []
+    v_run = [0] * n_cols
+    for r_idx, row in enumerate(rows):
+        padded = row[:n_cols] + [("ecel", "")] * max(0, n_cols - len(row))
+        clean_row: list[tuple[str, str]] = []
+        h_run = 0
+        for c_idx, (tag, val) in enumerate(padded):
+            if (
+                (tag == "lcel" and c_idx == 0)
+                or (tag == "ucel" and r_idx == 0)
+                or (tag == "xcel" and (r_idx == 0 or c_idx == 0))
+            ):
+                tag, val = "ecel", ""
+            h_run = h_run + 1 if tag in ("lcel", "xcel") else 0
+            v_run[c_idx] = v_run[c_idx] + 1 if tag in ("ucel", "xcel") else 0
+            if h_run >= MAX_TABLE_SPAN or v_run[c_idx] >= MAX_TABLE_SPAN:
+                tag, val = "ecel", ""
+                if h_run >= MAX_TABLE_SPAN:
+                    h_run = 0
+                if v_run[c_idx] >= MAX_TABLE_SPAN:
+                    v_run[c_idx] = 0
+            clean_row.append((tag, val))
+        grid.append(clean_row)
+
+    covered = [[False] * n_cols for _ in range(n_rows)]
+    out_rows: list[str] = []
+    for r_idx in range(n_rows):
+        cells: list[str] = []
+        for c_idx in range(n_cols):
+            if covered[r_idx][c_idx]:
+                continue
+            tag, val = grid[r_idx][c_idx]
+            if tag in ("lcel", "ucel", "xcel"):
+                # Orphan continuation token not attached to an origin cell -> render empty cell.
+                covered[r_idx][c_idx] = True
+                cells.append("<td></td>")
+                continue
+
+            cspan = 1
+            while (
+                c_idx + cspan < n_cols
+                and cspan < MAX_TABLE_SPAN
+                and not covered[r_idx][c_idx + cspan]
+                and grid[r_idx][c_idx + cspan][0] == "lcel"
+            ):
+                cspan += 1
+
+            rspan = 1
+            while r_idx + rspan < n_rows and rspan < MAX_TABLE_SPAN:
+                next_row = grid[r_idx + rspan]
+                if covered[r_idx + rspan][c_idx] or next_row[c_idx][0] != "ucel":
+                    break
+                if any(
+                    covered[r_idx + rspan][c_idx + dc] or next_row[c_idx + dc][0] != "xcel"
+                    for dc in range(1, cspan)
+                ):
+                    break
+                rspan += 1
+
+            for dr in range(rspan):
+                for dc in range(cspan):
+                    covered[r_idx + dr][c_idx + dc] = True
+
+            el = "th" if tag in ("ched", "rhed", "corn") else "td"
+            attrs = ""
+            if cspan > 1:
+                attrs += f' colspan="{cspan}"'
+            if rspan > 1:
+                attrs += f' rowspan="{rspan}"'
+            body = "" if tag == "ecel" else html.escape(val, quote=False)
+            cells.append(f"<{el}{attrs}>{body}</{el}>")
+        out_rows.append("<tr>" + "".join(cells) + "</tr>")
+    return "<table><tbody>" + "".join(out_rows) + "</tbody></table>"
+
+
+def postprocess_block_text(label: str, text: str) -> str:
+    if label == "table":
+        return otsl_to_html(text)
+    return text
+
+
 def to_rgb_pil(value: Any, longest_edge: int) -> Any:
     """Decode an image to an EXIF-upright 8-bit RGB PIL Image safely (16-bit, RGBA, large scans)."""
     from PIL import Image, ImageOps
@@ -433,7 +565,7 @@ def build_card_markdown(args: argparse.Namespace, argv: list[str] | None = None)
         f"- **OCR model:** [`{SERVING['model']}`](https://huggingface.co/{SERVING['model']}) (`{SERVING['revision'][:12]}`)\n"
         f"- **Layout model:** [`{SERVING['layout_model']}`](https://huggingface.co/{SERVING['layout_model']})\n"
         f"- **Image:** `{SERVING['image']}`\n"
-        f"- **Columns:** `markdown` (body), `search_text` (`ſ` -> `s`), `layout_blocks` (bboxes in `--longest-edge` pixel space)\n\n"
+        f"- **Columns:** `markdown` (body), `layout_blocks` (bboxes in `--longest-edge` pixel space; OTSL tables converted to HTML `<table>`)\n\n"
         f"## Reproduction\n\n"
         f"```bash\nhf jobs uv run{' --flavor ' + flavor if flavor else ''} {SCRIPT_URL} {command}\n```\n"
     )
@@ -614,12 +746,12 @@ def main() -> None:
         ("id", pa.string()),
         ("error", pa.string()),
         ("markdown", pa.string()),
-        ("search_text", pa.string()),
         ("layout_blocks", pa.string()),
         ("page_width", pa.int32()),
         ("page_height", pa.int32()),
         ("n_blocks", pa.int32()),
         ("truncated_blocks", pa.int32()),
+        ("empty_blocks", pa.int32()),
         ("model", pa.string()),
         ("prompt_tokens", pa.int64()),
         ("completion_tokens", pa.int64()),
@@ -698,8 +830,64 @@ def main() -> None:
     total_empty_crops = 0
     total_zero_block_pages = 0
     total_layout_s = 0.0
+    total_crop_s = 0.0
     total_ocr_s = 0.0
+    total_wait_wave_s = 0.0
+    prep_workers = min(8, max(2, cores))
     t_run0 = time.monotonic()
+
+    def stage_one_page(idx: int, pid: str, raw_img: Any, stage_dir: Path) -> tuple[str, str | None, int, int, str | None]:
+        try:
+            im = to_rgb_pil(raw_img, args.longest_edge)
+            bp = stage_dir / f"p{idx:05d}.bmp"
+            im.save(bp, format="BMP")
+            return (pid, str(bp), im.width, im.height, None)
+        except Exception as exc:
+            return (pid, None, 0, 0, f"decode failed: {type(exc).__name__}: {exc}")
+
+    def crop_one_page(
+        pg: dict[str, Any], page_meta: dict[str, tuple[str, int, int]]
+    ) -> tuple[str, list[dict[str, Any]], list[tuple[str, dict[str, Any]]], str | None]:
+        pid, w, h = page_meta[pg["path"]]
+        if pg.get("error"):
+            return pid, [], [], f"layout failed: {pg['error']}"
+        try:
+            boxes = sorted(pg["boxes"], key=lambda b: b["order"])
+            skel: list[dict[str, Any]] = []
+            crops: list[tuple[str, dict[str, Any]]] = []
+            with Image.open(pg["path"]) as im:
+                rgb = im.convert("RGB")
+                for b in boxes:
+                    lbl = b["label"]
+                    x0, y0, x1, y1 = b["bbox"]
+                    ix0, iy0 = max(0, int(x0)), max(0, int(y0))
+                    ix1, iy1 = min(w, math.ceil(x1)), min(h, math.ceil(y1))
+                    if ix1 - ix0 < 8 or iy1 - iy0 < 6:
+                        continue
+                    bid = len(skel)
+                    skel.append({
+                        "block_id": bid,
+                        "label": lbl,
+                        "bbox": [ix0, iy0, ix1, iy1],
+                        "score": b["score"],
+                        "text": "",
+                        "finish_reason": "",
+                    })
+                    if lbl not in IMAGE_ONLY_LABELS:
+                        buf = io.BytesIO()
+                        rgb.crop((ix0, iy0, ix1, iy1)).save(buf, format="JPEG", quality=90)
+                        crops.append((
+                            f"{pid}__b{bid:03d}",
+                            {
+                                "page_id": pid,
+                                "block_id": bid,
+                                "prompt": prompt_for_label(lbl),
+                                "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                            },
+                        ))
+            return pid, skel, crops, None
+        except Exception as exc:
+            return pid, [], [], f"crop failed: {type(exc).__name__}: {exc}"
 
     with contextlib.ExitStack() as stack:
         enter_compile_cache(stack, os.environ.get("UV_SCRIPTS_COMPILE_CACHE", ""), SERVING["model"], SERVING["image"])
@@ -708,81 +896,92 @@ def main() -> None:
             LayoutWorker(SERVING["layout_model"].split("/")[-1], device=args.layout_device)
         )
         page_sink = ParquetSink(output_uri, flush_every=args.wave_size, schema=page_schema)
+        crop_pool = stack.enter_context(ThreadPoolExecutor(max_workers=prep_workers))
 
-        wave_idx = 0
-        wave_dir: Path | None = None
-        staged: list[tuple[str, str | None, int, int, str | None]] = []
+        wave_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+        stop_event = threading.Event()
 
-        def open_wave() -> Path:
-            nonlocal wave_idx
-            wave_idx += 1
-            return Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
+        def put_item(item: tuple[str, Any]) -> bool:
+            while not stop_event.is_set():
+                try:
+                    wave_q.put(item, timeout=0.5)
+                    return True
+                except queue.Full:
+                    continue
+            return False
 
-        def flush_wave() -> None:
-            nonlocal wave_dir, staged, total_pages_ok, total_pages_err, total_crops
-            nonlocal total_truncated_crops, total_empty_crops, total_zero_block_pages, total_layout_s, total_ocr_s
-            if not staged:
-                return
-            cur_dir = wave_dir
-            cur_items = staged
-            wave_dir = None
-            staged = []
+        def stage_producer() -> None:
+            wave_idx = 0
+            pending_dir: Path | None = None
             try:
-                jpg_paths = [jp for _, jp, _, _, err in cur_items if jp is not None and err is None]
+                with ThreadPoolExecutor(max_workers=prep_workers) as stage_pool:
+                    raw_batch: list[tuple[str, Any]] = []
+
+                    def emit_batch() -> bool:
+                        nonlocal wave_idx, pending_dir, raw_batch
+                        if not raw_batch:
+                            return True
+                        wave_idx += 1
+                        stage_dir = Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
+                        pending_dir = stage_dir
+                        batch = raw_batch
+                        raw_batch = []
+                        futs = [
+                            stage_pool.submit(stage_one_page, i, pid, raw_img, stage_dir)
+                            for i, (pid, raw_img) in enumerate(batch)
+                        ]
+                        staged_items = [f.result() for f in futs]
+                        if not put_item(("WAVE", (stage_dir, staged_items))):
+                            shutil.rmtree(stage_dir, ignore_errors=True)
+                            pending_dir = None
+                            return False
+                        pending_dir = None
+                        return True
+
+                    for pid, raw_img in chained_pending():
+                        if stop_event.is_set():
+                            break
+                        raw_batch.append((pid, raw_img))
+                        if len(raw_batch) >= args.wave_size and not emit_batch():
+                            return
+                    if not stop_event.is_set():
+                        if not emit_batch():
+                            return
+                        put_item(("DONE", None))
+            except BaseException as exc:
+                if pending_dir is not None:
+                    shutil.rmtree(pending_dir, ignore_errors=True)
+                put_item(("ERROR", exc))
+
+        def process_wave(cur_dir: Path, cur_items: list[tuple[str, str | None, int, int, str | None]]) -> None:
+            nonlocal total_pages_ok, total_pages_err, total_crops
+            nonlocal total_truncated_crops, total_empty_crops, total_zero_block_pages
+            nonlocal total_layout_s, total_crop_s, total_ocr_s
+            try:
+                bmp_paths = [jp for _, jp, _, _, err in cur_items if jp is not None and err is None]
                 page_meta = {jp: (pid, w, h) for pid, jp, w, h, err in cur_items if jp is not None and err is None}
                 page_errors: dict[str, str] = {pid: err for pid, _, _, _, err in cur_items if err is not None}
 
                 crop_rows: list[tuple[str, dict[str, Any]]] = []
                 page_skels: dict[str, list[dict[str, Any]]] = {}
 
-                if jpg_paths:
-                    lay = layout_worker.predict(jpg_paths, batch_size=args.layout_batch_size)
+                if bmp_paths:
+                    lay = layout_worker.predict(bmp_paths, batch_size=args.layout_batch_size)
                     total_layout_s += float(lay["predict_s"])
-                    for pg in lay["pages"]:
-                        pid, w, h = page_meta[pg["path"]]
-                        if pg.get("error"):
-                            page_errors[pid] = f"layout failed: {pg['error']}"
-                            continue
-                        try:
-                            boxes = sorted(pg["boxes"], key=lambda b: b["order"])
-                            skel: list[dict[str, Any]] = []
-                            with Image.open(pg["path"]) as im:
-                                rgb = im.convert("RGB")
-                                for b in boxes:
-                                    lbl = b["label"]
-                                    x0, y0, x1, y1 = b["bbox"]
-                                    ix0, iy0 = max(0, int(x0)), max(0, int(y0))
-                                    ix1, iy1 = min(w, int(math.ceil(x1))), min(h, int(math.ceil(y1)))
-                                    if ix1 - ix0 < 8 or iy1 - iy0 < 6:
-                                        continue
-                                    bid = len(skel)
-                                    skel.append({
-                                        "block_id": bid,
-                                        "label": lbl,
-                                        "bbox": [ix0, iy0, ix1, iy1],
-                                        "score": b["score"],
-                                        "text": "",
-                                        "finish_reason": "",
-                                    })
-                                    if lbl not in IMAGE_ONLY_LABELS:
-                                        buf = io.BytesIO()
-                                        rgb.crop((ix0, iy0, ix1, iy1)).save(buf, format="JPEG", quality=90)
-                                        crop_rows.append((
-                                            f"{pid}__b{bid:03d}",
-                                            {
-                                                "page_id": pid,
-                                                "block_id": bid,
-                                                "prompt": prompt_for_label(lbl),
-                                                "b64": base64.b64encode(buf.getvalue()).decode("ascii"),
-                                            },
-                                        ))
+                    t_cr0 = time.monotonic()
+                    futs = [crop_pool.submit(crop_one_page, pg, page_meta) for pg in lay["pages"]]
+                    for fut in futs:
+                        pid, skel, crops, err = fut.result()
+                        if err is not None:
+                            page_errors[pid] = err
+                        else:
                             page_skels[pid] = skel
-                        except Exception as exc:
-                            page_errors[pid] = f"crop failed: {type(exc).__name__}: {exc}"
+                            crop_rows.extend(crops)
+                    total_crop_s += time.monotonic() - t_cr0
 
                 total_crops += len(crop_rows)
                 crop_results: dict[tuple[str, int], dict[str, Any]] = {}
-                if crop_rows and cur_dir is not None:
+                if crop_rows:
                     crop_sink_dir = cur_dir / "crops_out"
                     t_c0 = time.monotonic()
                     pump(
@@ -792,7 +991,7 @@ def main() -> None:
                         endpoint,
                         str(crop_sink_dir),
                         window=Auto(initial=min(32, args.max_window), max_limit=args.max_window),
-                        prepare_workers=min(8, max(2, cores)),
+                        prepare_workers=prep_workers,
                         schema=crop_schema,
                     )
                     total_ocr_s += time.monotonic() - t_c0
@@ -806,12 +1005,12 @@ def main() -> None:
                             "id": pid,
                             "error": page_errors[pid],
                             "markdown": "",
-                            "search_text": "",
                             "layout_blocks": "[]",
                             "page_width": pw,
                             "page_height": ph,
                             "n_blocks": 0,
                             "truncated_blocks": 0,
+                            "empty_blocks": 0,
                             "model": SERVING["model"],
                             "prompt_tokens": 0,
                             "completion_tokens": 0,
@@ -825,6 +1024,7 @@ def main() -> None:
                     p_tok = 0
                     c_tok = 0
                     trunc_n = 0
+                    empty_n = 0
                     failed_blocks: list[int] = []
                     for b in skel:
                         if b["label"] in IMAGE_ONLY_LABELS:
@@ -833,7 +1033,8 @@ def main() -> None:
                         if cr is None or cr.get("error"):
                             failed_blocks.append(b["block_id"])
                             continue
-                        txt = cr.get("text") or ""
+                        raw_txt = cr.get("text") or ""
+                        txt = postprocess_block_text(b["label"], raw_txt)
                         fr = cr.get("finish_reason") or ""
                         b["text"] = txt
                         b["finish_reason"] = fr
@@ -841,6 +1042,7 @@ def main() -> None:
                             trunc_n += 1
                             total_truncated_crops += 1
                         if not txt:
+                            empty_n += 1
                             total_empty_crops += 1
                         p_tok += int(cr.get("prompt_tokens") or 0)
                         c_tok += int(cr.get("completion_tokens") or 0)
@@ -852,12 +1054,12 @@ def main() -> None:
                         "id": pid,
                         "error": err_msg,
                         "markdown": md,
-                        "search_text": md.replace("ſ", "s"),
                         "layout_blocks": json.dumps(skel, ensure_ascii=False),
                         "page_width": pw,
                         "page_height": ph,
                         "n_blocks": len(skel),
                         "truncated_blocks": trunc_n,
+                        "empty_blocks": empty_n,
                         "model": SERVING["model"],
                         "prompt_tokens": p_tok,
                         "completion_tokens": c_tok,
@@ -868,26 +1070,31 @@ def main() -> None:
                         total_pages_ok += 1
             finally:
                 page_sink.flush()
-                if cur_dir is not None:
-                    shutil.rmtree(cur_dir, ignore_errors=True)
+                shutil.rmtree(cur_dir, ignore_errors=True)
 
+        producer = threading.Thread(target=stage_producer, name="pvl18-wave-prefetch", daemon=True)
+        producer.start()
         try:
-            for pid, raw_img in chained_pending():
-                stage_dir = wave_dir if wave_dir is not None else open_wave()
-                wave_dir = stage_dir
-                try:
-                    im = to_rgb_pil(raw_img, args.longest_edge)
-                    jp = stage_dir / f"p{len(staged):05d}.png"
-                    im.save(jp, format="PNG", compress_level=1)
-                    staged.append((pid, str(jp), im.width, im.height, None))
-                except Exception as exc:
-                    staged.append((pid, None, 0, 0, f"decode failed: {type(exc).__name__}: {exc}"))
-                if len(staged) >= args.wave_size:
-                    flush_wave()
-            flush_wave()
+            while True:
+                t_w0 = time.monotonic()
+                kind, payload = wave_q.get()
+                total_wait_wave_s += time.monotonic() - t_w0
+                if kind == "DONE":
+                    break
+                if kind == "ERROR":
+                    raise payload
+                cur_dir, cur_items = payload
+                process_wave(cur_dir, cur_items)
         finally:
-            if wave_dir is not None:
-                shutil.rmtree(wave_dir, ignore_errors=True)
+            stop_event.set()
+            while True:
+                try:
+                    kind, payload = wave_q.get_nowait()
+                    if kind == "WAVE":
+                        shutil.rmtree(payload[0], ignore_errors=True)
+                except queue.Empty:
+                    break
+            producer.join(timeout=15)
 
     elapsed_s = time.monotonic() - t_run0
     if out_is_repo and rank == 0 and total_pages_ok > 0:
@@ -904,7 +1111,9 @@ def main() -> None:
         "truncated_crops": total_truncated_crops,
         "empty_crops": total_empty_crops,
         "layout_s": round(total_layout_s, 2),
+        "crop_s": round(total_crop_s, 2),
         "ocr_s": round(total_ocr_s, 2),
+        "wait_wave_s": round(total_wait_wave_s, 2),
         "elapsed_s": round(elapsed_s, 2),
         "compute_pg_s": round(total_pages_ok / max(0.01, total_layout_s + total_ocr_s), 2),
         "wall_pg_s": round(total_pages_ok / max(0.01, elapsed_s), 2),
