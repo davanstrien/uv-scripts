@@ -73,6 +73,7 @@ def test_missing_core_ocr_and_bucket_variants_included():
     for expected in (
         "ocr/tesseract-ocr.py",
         "ocr/pp-ocrv6.py",
+        "ocr/paddleocr-vl-1.8-saturate.py",
         "ocr/glm-ocr-bucket.py",
         "ocr/falcon-ocr-bucket.py",
         "ocr/surya-ocr-bucket.py",

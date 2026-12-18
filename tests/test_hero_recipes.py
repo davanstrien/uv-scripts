@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 import tempfile
@@ -454,11 +455,13 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             id_column="id", limit=None, stem_ids=False,
         )
         unresolved = [0]
+        skipped = [0]
         with mock.patch.dict(sys.modules, {"datasets": fake_datasets, "saturate": fake_sat}):
-            got = list(paddle_sat.iter_input_pages(ns, 0, 1, {"p3"}, {"p3"}, unresolved))
+            got = list(paddle_sat.iter_input_pages(ns, 0, 1, {"p3", "unrelated_other_shard"}, {"p3"}, unresolved, skipped))
         self.assertTrue(stream.cast_called_decode_false)
         self.assertEqual([pid for pid, _ in got], ["p0", "p1", "p2"])
         self.assertEqual(unresolved[0], 1)
+        self.assertEqual(skipped[0], 1)  # shard-local skip count excludes unrelated_other_shard!
 
         # 2. `--stem-ids` validates stem uniqueness BEFORE applying resume `skip_ids` so a rerun
         #    cannot silently skip a stem collision (`a/page01.jpg`, `b/page01.png`), even when
@@ -552,16 +555,53 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertNotIn("<ucel", out_bad)
         self.assertIn("<td>ok</td>", out_bad)
 
-        # 3. Existing HTML <table> and plain prose pass through untouched
+        # 3. Existing leading HTML <table>/<tr> and non-cell prose pass through untouched
         html_tbl = "<table><tr><td>already</td></tr></table>"
         self.assertEqual(paddle_sat.postprocess_block_text("table", html_tbl), html_tbl)
         self.assertEqual(paddle_sat.postprocess_block_text("text", "<fcel>literal"), "<fcel>literal")
+        # Bare <nl> without any OTSL cell token must NOT trigger conversion or drop prose
+        self.assertEqual(paddle_sat.otsl_to_html("ordinary prose <nl> continued"), "ordinary prose <nl> continued")
 
-        # 4. Runaway OTSL table is bounded by MAX_TABLE_ROWS / MAX_TABLE_COLS
+        # 3b. Literal `<trace>` or `<tr>` inside an OTSL cell MUST convert & escape cleanly!
+        tricky = "<fcel>A<trace> & B<fcel>C<tr>D<nl>"
+        out_tricky = paddle_sat.otsl_to_html(tricky)
+        self.assertEqual(
+            out_tricky,
+            "<table><tbody><tr><td>A&lt;trace&gt; &amp; B</td><td>C&lt;tr&gt;D</td></tr></tbody></table>",
+        )
+
+        # 3c. Partial rectangular 2D span (<ucel> without matching <xcel>) does not swallow neighbor cell
+        partial_2d = "<fcel>Top<lcel><nl><ucel><fcel>Keep<nl>"
+        out_p2d = paddle_sat.otsl_to_html(partial_2d)
+        self.assertIn("<td>Keep</td>", out_p2d)
+        self.assertIn('<td colspan="2">Top</td>', out_p2d)
+
+        # 4. Runaway OTSL table is bounded by MAX_TABLE_ROWS / MAX_TABLE_COLS / MAX_TABLE_SPAN
         huge = "".join("<fcel>x" * 60 + "<nl>" for _ in range(150))
         out_huge = paddle_sat.otsl_to_html(huge)
         self.assertEqual(out_huge.count("<tr>"), paddle_sat.MAX_TABLE_ROWS)
         self.assertEqual(out_huge.split("</tr>", 1)[0].count("<td>"), paddle_sat.MAX_TABLE_COLS)
+
+        wide_span = "<fcel>Wide" + "<lcel>" * 30 + "<nl>"
+        out_wide = paddle_sat.otsl_to_html(wide_span)
+        self.assertIn(f'colspan="{paddle_sat.MAX_TABLE_SPAN}"', out_wide)
+
+        # 5. SERVING dict must be ast.literal_eval-able by external agents without importing the script
+        src = (ROOT / "ocr/paddleocr-vl-1.8-saturate.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        serving_node = next(
+            node.value
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "SERVING"
+            and node.value is not None
+        )
+        parsed_serving = ast.literal_eval(serving_node)
+        self.assertEqual(parsed_serving["model"], "PaddlePaddle/PaddleOCR-VL-1.8")
+        # Crop pump disables fail_fast so per-crop errors reach page-level accounting
+        self.assertIn("fail_fast=0", src)
+        self.assertIn('TemporaryDirectory(prefix="pvl18-waves-")', src)
 
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):

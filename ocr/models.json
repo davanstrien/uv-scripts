@@ -274,6 +274,29 @@
       ]
     }
   },
+  "paddleocr-vl-1.8-saturate.py": {
+    "model_id": "PaddlePaddle/PaddleOCR-VL-1.8",
+    "params": "0.9B (+ PP-DocLayoutV4)",
+    "backend": "saturate (persistent PP-DocLayoutV4 worker + in-job vllm serve)",
+    "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+    "task": "ocr (two-stage document parsing)",
+    "output": "markdown (HTML tables from OTSL) + layout_blocks JSON with page_width/page_height pixel bboxes + truncated_blocks/empty_blocks telemetry",
+    "license": "apache-2.0",
+    "notes": "High-throughput batch sibling of paddleocr-vl-1.8.py: runs PP-DocLayoutV4 in a persistent GPU worker and drives region crops through in-job vllm serve via saturate 0.3.7 with double-buffered BMP waves, OTSL->HTML table conversion, --shard fan-out, and page-level resume over Hub datasets or Storage Buckets. Measured 2026-12-17 on dense 1768-1929 Britannica books: 0.97 pg/s steady wall-clock (~$0.30/1k billed on a10g-small; 1.01-1.14 pg/s compute) and 2.32 pg/s on rtx-pro-6000.",
+    "languages": {
+      "evidence": "multilingual-unspecified",
+      "notes": "Same underlying PaddleOCR-VL-1.8 + PP-DocLayoutV4 weights as paddleocr-vl-1.8.py."
+    },
+    "support": "core",
+    "jobs": {
+      "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
+      "flavor": "a10g-small",
+      "timeout": "4h",
+      "secrets": [
+        "HF_TOKEN"
+      ]
+    }
+  },
   "ovis-ocr2.py": {
     "model_id": "ATH-MaaS/OvisOCR2",
     "params": "0.9B",

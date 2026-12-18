@@ -18,15 +18,16 @@ Companion to `paddleocr-vl-1.8.py` built for large datasets and Storage Buckets:
 - Runs `PP-DocLayoutV4` in a persistent GPU worker (batched) and drives all detected
   region crops through an in-job `vllm serve` instance via `saturate`'s adaptive
   concurrency (`Auto()`), double-buffering BMP page waves (`--wave-size 64`) in a
-  background thread so CPU/network staging overlaps GPU OCR while RAM and `/tmp` disk
-  stay flat at any archive size.
+  background thread so CPU/network staging overlaps GPU OCR while `/tmp` disk stays
+  bounded to at most 2 active waves (in-memory resume ID sets still scale linearly
+  with completed page count).
 - Automatically converts native OTSL table tokens (`<fcel>`, `<ecel>`, `<lcel>`,
   `<ucel>`, `<xcel>`, `<ched>`, `<rhed>`, `<nl>`) emitted by `Table Recognition:` into
   bounded HTML `<table>` markup.
 - Measured on dense 1768-1929 Encyclopaedia Britannica pages (2026-12-17):
-  1.10-1.14 pages/s compute (18.6-19.2 crops/s, ~7,200 tok/s, ~$0.24-$0.27/1k compute)
-  on `a10g-small` (+65% faster than sequential `paddleocr-vl-1.8.py`), and 2.32 pages/s
-  (40.1 crops/s, 15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
+  1.01-1.14 pages/s compute (18.6-19.2 crops/s, ~7,000-7,300 tok/s, ~$0.24-$0.27/1k compute;
+  0.97 pg/s steady wall-clock ≈ $0.30/1k billed on multi-wave shards) on `a10g-small`,
+  and 2.32 pages/s (40.1 crops/s, 15,283 tok/s) on `rtx-pro-6000` with 4 API servers.
 
 Output contract (`data/part-*.parquet` for Hub dataset repos, or `<output>/part-*.parquet`
 for bucket/local URIs): one row per page with schema:
@@ -40,10 +41,11 @@ for bucket/local URIs): one row per page with schema:
   search views should derive them directly from `layout_blocks`.
 - `truncated_blocks`: count of OCR crops on that page that hit `--max-tokens` (`finish_reason == "length"`).
 - `empty_blocks`: count of OCR'd non-image crops on that page that returned empty text.
-- `error`: non-null if image decode, layout, or any OCR crop failed on that page. Read with
-  `saturate.read_output` (keeps one row per id, preferring success over an earlier error);
-  `datasets.load_dataset(<output>, data_dir="data")` returns all records including prior
-  error rows after `--retry-errors` (filter `error is None` before joining).
+- `error`: non-null if image decode, layout, or any OCR crop failed on that page.
+  `saturate.read_output` yields `(id, record)` for non-error rows only (preferring the
+  latest success after `--retry-errors` and omitting `id`/`error` from the record dict);
+  `datasets.load_dataset(<output>, data_dir="data")` returns all raw records including prior
+  error rows (filter `error is None` before joining).
 - Exits nonzero (`1`) if any page failed so automated pipelines catch partial failures;
   re-run with `--retry-errors` to re-admit failed pages only.
 
@@ -92,7 +94,6 @@ from pathlib import Path
 from typing import Any
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/paddleocr-vl-1.8-saturate.py"
-DEFAULT_MODEL = "PaddlePaddle/PaddleOCR-VL-1.8"
 PADDLE_PYTHON = "/opt/paddle/bin/python"
 
 # Serving starting values for decoupled PP-DocLayoutV4 + PaddleOCR-VL-1.8 (0.9B).
@@ -100,7 +101,7 @@ PADDLE_PYTHON = "/opt/paddle/bin/python"
 #   persistent PP-DocLayoutV4 layout worker (~1.1 GB VRAM) while giving vLLM ~17 GB KV.
 # - api_servers 4 when CPU_CORES >= 12 feeds large GPUs (rtx-pro-6000) without CPU stalls.
 SERVING: dict[str, Any] = {
-    "model": DEFAULT_MODEL,
+    "model": "PaddlePaddle/PaddleOCR-VL-1.8",
     "revision": "ca6cbfe01cd8f7a226fdc4d0fcfed35f81695e0f",
     "layout_model": "PaddlePaddle/PP-DocLayoutV4",
     "image": "cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0",
@@ -121,16 +122,22 @@ SERVING: dict[str, Any] = {
     "layout_batch_size": 8,
     "wave_size": 64,
 }
+DEFAULT_MODEL = SERVING["model"]
 
 IMAGE_ONLY_LABELS = frozenset({"image", "figure", "seal", "chart"})
 DEFAULT_BODY_IGNORE = frozenset({"header", "footer", "number", "header_image", "footer_image"})
 MAX_TABLE_ROWS = 120
 MAX_TABLE_COLS = 40
 MAX_TABLE_SPAN = 20
+_OTSL_CELL_RE = re.compile(
+    r"<(?:fcel|ecel|lcel|ucel|xcel|ched|rhed|corn|srow)\s*/?>",
+    re.IGNORECASE,
+)
 _OTSL_TOKEN_RE = re.compile(
     r"<(fcel|ecel|lcel|ucel|xcel|ched|rhed|corn|srow|nl)\s*/?>",
     re.IGNORECASE,
 )
+_HTML_TABLE_RE = re.compile(r"^\s*<(?:table|tbody|thead|tr)(?:\s|>)", re.IGNORECASE)
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # Persistent GPU layout worker running inside the image's /opt/paddle venv.
@@ -218,13 +225,6 @@ def _paddle_env() -> dict[str, str]:
     return env
 
 
-def _readline_timeout(stream: Any, timeout_s: float) -> str:
-    ready, _, _ = select.select([stream], [], [], timeout_s)
-    if not ready:
-        raise TimeoutError(f"PP-DocLayoutV4 worker timed out after {int(timeout_s)}s")
-    return stream.readline()
-
-
 class LayoutWorker:
     """Persistent PP-DocLayoutV4 worker in `/opt/paddle/bin/python` so the model loads once."""
 
@@ -232,14 +232,40 @@ class LayoutWorker:
         self.model_name = model_name
         self.device = device
         self.startup_timeout_s = startup_timeout_s
-        self.proc: subprocess.Popen[str] | None = None
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._buf = bytearray()
+
+    def _read_line(self, timeout_s: float) -> str:
+        assert self.proc is not None and self.proc.stdout is not None
+        fd = self.proc.stdout.fileno()
+        deadline = time.monotonic() + timeout_s
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                line = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return line.decode("utf-8")
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise TimeoutError(f"PP-DocLayoutV4 worker timed out after {int(timeout_s)}s")
+            ready, _, _ = select.select([fd], [], [], rem)
+            if not ready:
+                raise TimeoutError(f"PP-DocLayoutV4 worker timed out after {int(timeout_s)}s")
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                if self._buf:
+                    tail = bytes(self._buf)
+                    self._buf.clear()
+                    return tail.decode("utf-8")
+                return ""
+            self._buf.extend(chunk)
 
     def _terminate(self) -> None:
         if self.proc is None:
             return
         try:
             if self.proc.stdin and not self.proc.stdin.closed:
-                self.proc.stdin.write('{"quit": true}\n')
+                self.proc.stdin.write(b'{"quit": true}\n')
                 self.proc.stdin.flush()
                 self.proc.stdin.close()
             self.proc.wait(timeout=15)
@@ -247,33 +273,35 @@ class LayoutWorker:
             self.proc.kill()
             self.proc.wait(timeout=5)
         finally:
+            self._buf.clear()
             self.proc = None
 
     def __enter__(self) -> LayoutWorker:
+        self._buf.clear()
         self.proc = subprocess.Popen(
             [PADDLE_PYTHON, "-u", "-c", _LAYOUT_WORKER_CODE, self.model_name, self.device],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=sys.stderr,
-            text=True,
+            bufsize=0,
             env=_paddle_env(),
         )
         try:
-            assert self.proc.stdout is not None
-            ready = _readline_timeout(self.proc.stdout, self.startup_timeout_s)
+            ready = self._read_line(self.startup_timeout_s)
             if not ready or not json.loads(ready).get("ready"):
                 rc = self.proc.poll()
                 raise RuntimeError(f"PP-DocLayoutV4 worker failed to start (exit={rc})")
-        except Exception:
+        except BaseException:
             self._terminate()
             raise
         return self
 
     def predict(self, paths: list[str], batch_size: int, timeout_s: float = 300.0) -> dict[str, Any]:
         assert self.proc is not None and self.proc.stdin is not None and self.proc.stdout is not None
-        self.proc.stdin.write(json.dumps({"paths": paths, "batch_size": batch_size}) + "\n")
+        payload = (json.dumps({"paths": paths, "batch_size": batch_size}) + "\n").encode("utf-8")
+        self.proc.stdin.write(payload)
         self.proc.stdin.flush()
-        resp = _readline_timeout(self.proc.stdout, timeout_s)
+        resp = self._read_line(timeout_s)
         if not resp:
             rc = self.proc.poll()
             raise RuntimeError(f"PP-DocLayoutV4 worker exited unexpectedly (exit={rc})")
@@ -367,13 +395,14 @@ def prompt_for_label(label: str) -> str:
 def otsl_to_html(text: str) -> str:
     """Convert native OTSL table markup (`<fcel>...<nl>`) to bounded HTML `<table>`.
 
-    Leaves non-OTSL strings (including already-rendered HTML `<table>`) unchanged.
+    Leaves non-OTSL strings (including already-rendered leading HTML `<table>`/`<tr>`) unchanged.
+    Requires at least one structural OTSL cell token so bare `<nl>` in prose is never dropped.
     Enforces `MAX_TABLE_ROWS`/`MAX_TABLE_COLS`/`MAX_TABLE_SPAN` so runaway grids stay bounded.
     """
     raw = text or ""
-    if not _OTSL_TOKEN_RE.search(raw):
+    if _HTML_TABLE_RE.match(raw):
         return raw
-    if "<table" in raw.lower() or "<tr" in raw.lower():
+    if not _OTSL_CELL_RE.search(raw):
         return raw
 
     toks = list(_OTSL_TOKEN_RE.finditer(raw))
@@ -597,10 +626,12 @@ def iter_input_pages(
     skip_ids: set[str],
     prior_err_ids: set[str],
     unresolved_counter: list[int],
+    skipped_counter: list[int] | None = None,
 ):
     """Yield `(page_id, raw_image_value)` with undecoded Hub images, pre-download sharding, and resume skipping.
 
-    Increments `unresolved_counter[0]` for each selected input ID in `prior_err_ids` (skipped without `--retry-errors`).
+    Increments `unresolved_counter[0]` for each selected input ID in `prior_err_ids` (skipped without `--retry-errors`)
+    and `skipped_counter[0]` (when supplied) for each selected input ID skipped from `skip_ids`.
     """
     from saturate import bucket_rows, shard_of
 
@@ -636,11 +667,13 @@ def iter_input_pages(
             if pid in prior_err_ids:
                 unresolved_counter[0] += 1
             if pid in skip_ids:
+                if skipped_counter is not None:
+                    skipped_counter[0] += 1
                 continue
             yield pid, example[args.image_column]
     else:
         bucket_ids: Any = (lambda p: Path(p).stem) if args.stem_ids else "path"
-        if args.stem_ids or prior_err_ids:
+        if args.stem_ids or prior_err_ids or (skip_ids and skipped_counter is not None):
             pre_seen: set[str] = set()
             for rid, meta in bucket_rows(
                 args.input, ids=bucket_ids, limit=args.limit, read=False, shard=shard_arg
@@ -655,6 +688,8 @@ def iter_input_pages(
                     pre_seen.add(pid_pre)
                 if pid_pre in prior_err_ids:
                     unresolved_counter[0] += 1
+                if skipped_counter is not None and pid_pre in skip_ids:
+                    skipped_counter[0] += 1
         rows = bucket_rows(
             args.input,
             ids=bucket_ids,
@@ -805,7 +840,10 @@ def main() -> None:
         }
 
     unresolved_prior_counter = [0]
-    pending_iter = iter_input_pages(args, rank, world, skip_ids, prior_err_ids, unresolved_prior_counter)
+    skipped_counter = [0]
+    pending_iter = iter_input_pages(
+        args, rank, world, skip_ids, prior_err_ids, unresolved_prior_counter, skipped_counter
+    )
     first_item = next(pending_iter, None)
     if first_item is None:
         unresolved_prior = unresolved_prior_counter[0]
@@ -895,6 +933,7 @@ def main() -> None:
         layout_worker = stack.enter_context(
             LayoutWorker(SERVING["layout_model"].split("/")[-1], device=args.layout_device)
         )
+        waves_root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pvl18-waves-")))
         page_sink = ParquetSink(output_uri, flush_every=args.wave_size, schema=page_schema)
         crop_pool = stack.enter_context(ThreadPoolExecutor(max_workers=prep_workers))
 
@@ -904,7 +943,7 @@ def main() -> None:
         def put_item(item: tuple[str, Any]) -> bool:
             while not stop_event.is_set():
                 try:
-                    wave_q.put(item, timeout=0.5)
+                    wave_q.put(item, timeout=0.2)
                     return True
                 except queue.Full:
                     continue
@@ -922,7 +961,8 @@ def main() -> None:
                         if not raw_batch:
                             return True
                         wave_idx += 1
-                        stage_dir = Path(tempfile.mkdtemp(prefix=f"pvl18-wave{wave_idx}-"))
+                        stage_dir = waves_root / f"wave{wave_idx}"
+                        stage_dir.mkdir(parents=True, exist_ok=True)
                         pending_dir = stage_dir
                         batch = raw_batch
                         raw_batch = []
@@ -958,118 +998,121 @@ def main() -> None:
             nonlocal total_truncated_crops, total_empty_crops, total_zero_block_pages
             nonlocal total_layout_s, total_crop_s, total_ocr_s
             try:
-                bmp_paths = [jp for _, jp, _, _, err in cur_items if jp is not None and err is None]
-                page_meta = {jp: (pid, w, h) for pid, jp, w, h, err in cur_items if jp is not None and err is None}
-                page_errors: dict[str, str] = {pid: err for pid, _, _, _, err in cur_items if err is not None}
+                try:
+                    bmp_paths = [jp for _, jp, _, _, err in cur_items if jp is not None and err is None]
+                    page_meta = {jp: (pid, w, h) for pid, jp, w, h, err in cur_items if jp is not None and err is None}
+                    page_errors: dict[str, str] = {pid: err for pid, _, _, _, err in cur_items if err is not None}
 
-                crop_rows: list[tuple[str, dict[str, Any]]] = []
-                page_skels: dict[str, list[dict[str, Any]]] = {}
+                    crop_rows: list[tuple[str, dict[str, Any]]] = []
+                    page_skels: dict[str, list[dict[str, Any]]] = {}
 
-                if bmp_paths:
-                    lay = layout_worker.predict(bmp_paths, batch_size=args.layout_batch_size)
-                    total_layout_s += float(lay["predict_s"])
-                    t_cr0 = time.monotonic()
-                    futs = [crop_pool.submit(crop_one_page, pg, page_meta) for pg in lay["pages"]]
-                    for fut in futs:
-                        pid, skel, crops, err = fut.result()
-                        if err is not None:
-                            page_errors[pid] = err
-                        else:
-                            page_skels[pid] = skel
-                            crop_rows.extend(crops)
-                    total_crop_s += time.monotonic() - t_cr0
+                    if bmp_paths:
+                        lay = layout_worker.predict(bmp_paths, batch_size=args.layout_batch_size)
+                        total_layout_s += float(lay["predict_s"])
+                        t_cr0 = time.monotonic()
+                        futs = [crop_pool.submit(crop_one_page, pg, page_meta) for pg in lay["pages"]]
+                        for fut in futs:
+                            pid, skel, crops, err = fut.result()
+                            if err is not None:
+                                page_errors[pid] = err
+                            else:
+                                page_skels[pid] = skel
+                                crop_rows.extend(crops)
+                        total_crop_s += time.monotonic() - t_cr0
 
-                total_crops += len(crop_rows)
-                crop_results: dict[tuple[str, int], dict[str, Any]] = {}
-                if crop_rows:
-                    crop_sink_dir = cur_dir / "crops_out"
-                    t_c0 = time.monotonic()
-                    pump(
-                        crop_rows,
-                        to_request,
-                        parse_crop,
-                        endpoint,
-                        str(crop_sink_dir),
-                        window=Auto(initial=min(32, args.max_window), max_limit=args.max_window),
-                        prepare_workers=prep_workers,
-                        schema=crop_schema,
-                    )
-                    total_ocr_s += time.monotonic() - t_c0
-                    for _cid, rec in read_output(str(crop_sink_dir)):
-                        if rec.get("page_id") is not None and rec.get("block_id") is not None:
-                            crop_results[(str(rec["page_id"]), int(rec["block_id"]))] = rec
+                    total_crops += len(crop_rows)
+                    crop_results: dict[tuple[str, int], dict[str, Any]] = {}
+                    if crop_rows:
+                        crop_sink_dir = cur_dir / "crops_out"
+                        t_c0 = time.monotonic()
+                        pump(
+                            crop_rows,
+                            to_request,
+                            parse_crop,
+                            endpoint,
+                            str(crop_sink_dir),
+                            window=Auto(initial=min(32, args.max_window), max_limit=args.max_window),
+                            prepare_workers=prep_workers,
+                            fail_fast=0,
+                            schema=crop_schema,
+                        )
+                        total_ocr_s += time.monotonic() - t_c0
+                        for _cid, rec in read_output(str(crop_sink_dir)):
+                            if rec.get("page_id") is not None and rec.get("block_id") is not None:
+                                crop_results[(str(rec["page_id"]), int(rec["block_id"]))] = rec
 
-                for pid, _, pw, ph, _ in cur_items:
-                    if pid in page_errors:
+                    for pid, _, pw, ph, _ in cur_items:
+                        if pid in page_errors:
+                            page_sink.append({
+                                "id": pid,
+                                "error": page_errors[pid],
+                                "markdown": "",
+                                "layout_blocks": "[]",
+                                "page_width": pw,
+                                "page_height": ph,
+                                "n_blocks": 0,
+                                "truncated_blocks": 0,
+                                "empty_blocks": 0,
+                                "model": SERVING["model"],
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                            })
+                            total_pages_err += 1
+                            continue
+                        skel = page_skels.get(pid, [])
+                        if not skel:
+                            total_zero_block_pages += 1
+                        body_parts: list[str] = []
+                        p_tok = 0
+                        c_tok = 0
+                        trunc_n = 0
+                        empty_n = 0
+                        failed_blocks: list[int] = []
+                        for b in skel:
+                            if b["label"] in IMAGE_ONLY_LABELS:
+                                continue
+                            cr = crop_results.get((pid, b["block_id"]))
+                            if cr is None or cr.get("error"):
+                                failed_blocks.append(b["block_id"])
+                                continue
+                            raw_txt = cr.get("text") or ""
+                            txt = postprocess_block_text(b["label"], raw_txt)
+                            fr = cr.get("finish_reason") or ""
+                            b["text"] = txt
+                            b["finish_reason"] = fr
+                            if fr == "length":
+                                trunc_n += 1
+                                total_truncated_crops += 1
+                            if not txt:
+                                empty_n += 1
+                                total_empty_crops += 1
+                            p_tok += int(cr.get("prompt_tokens") or 0)
+                            c_tok += int(cr.get("completion_tokens") or 0)
+                            if b["label"] not in body_ignore and txt:
+                                body_parts.append(txt)
+                        md = "\n\n".join(body_parts)
+                        err_msg = f"{len(failed_blocks)} block(s) failed OCR: {failed_blocks[:5]}" if failed_blocks else None
                         page_sink.append({
                             "id": pid,
-                            "error": page_errors[pid],
-                            "markdown": "",
-                            "layout_blocks": "[]",
+                            "error": err_msg,
+                            "markdown": md,
+                            "layout_blocks": json.dumps(skel, ensure_ascii=False),
                             "page_width": pw,
                             "page_height": ph,
-                            "n_blocks": 0,
-                            "truncated_blocks": 0,
-                            "empty_blocks": 0,
+                            "n_blocks": len(skel),
+                            "truncated_blocks": trunc_n,
+                            "empty_blocks": empty_n,
                             "model": SERVING["model"],
-                            "prompt_tokens": 0,
-                            "completion_tokens": 0,
+                            "prompt_tokens": p_tok,
+                            "completion_tokens": c_tok,
                         })
-                        total_pages_err += 1
-                        continue
-                    skel = page_skels.get(pid, [])
-                    if not skel:
-                        total_zero_block_pages += 1
-                    body_parts: list[str] = []
-                    p_tok = 0
-                    c_tok = 0
-                    trunc_n = 0
-                    empty_n = 0
-                    failed_blocks: list[int] = []
-                    for b in skel:
-                        if b["label"] in IMAGE_ONLY_LABELS:
-                            continue
-                        cr = crop_results.get((pid, b["block_id"]))
-                        if cr is None or cr.get("error"):
-                            failed_blocks.append(b["block_id"])
-                            continue
-                        raw_txt = cr.get("text") or ""
-                        txt = postprocess_block_text(b["label"], raw_txt)
-                        fr = cr.get("finish_reason") or ""
-                        b["text"] = txt
-                        b["finish_reason"] = fr
-                        if fr == "length":
-                            trunc_n += 1
-                            total_truncated_crops += 1
-                        if not txt:
-                            empty_n += 1
-                            total_empty_crops += 1
-                        p_tok += int(cr.get("prompt_tokens") or 0)
-                        c_tok += int(cr.get("completion_tokens") or 0)
-                        if b["label"] not in body_ignore and txt:
-                            body_parts.append(txt)
-                    md = "\n\n".join(body_parts)
-                    err_msg = f"{len(failed_blocks)} block(s) failed OCR: {failed_blocks[:5]}" if failed_blocks else None
-                    page_sink.append({
-                        "id": pid,
-                        "error": err_msg,
-                        "markdown": md,
-                        "layout_blocks": json.dumps(skel, ensure_ascii=False),
-                        "page_width": pw,
-                        "page_height": ph,
-                        "n_blocks": len(skel),
-                        "truncated_blocks": trunc_n,
-                        "empty_blocks": empty_n,
-                        "model": SERVING["model"],
-                        "prompt_tokens": p_tok,
-                        "completion_tokens": c_tok,
-                    })
-                    if err_msg:
-                        total_pages_err += 1
-                    else:
-                        total_pages_ok += 1
+                        if err_msg:
+                            total_pages_err += 1
+                        else:
+                            total_pages_ok += 1
+                finally:
+                    page_sink.flush()
             finally:
-                page_sink.flush()
                 shutil.rmtree(cur_dir, ignore_errors=True)
 
         producer = threading.Thread(target=stage_producer, name="pvl18-wave-prefetch", daemon=True)
@@ -1087,6 +1130,14 @@ def main() -> None:
                 process_wave(cur_dir, cur_items)
         finally:
             stop_event.set()
+            shutdown_deadline = time.monotonic() + 15.0
+            while producer.is_alive() and time.monotonic() < shutdown_deadline:
+                try:
+                    kind, payload = wave_q.get_nowait()
+                    if kind == "WAVE":
+                        shutil.rmtree(payload[0], ignore_errors=True)
+                except queue.Empty:
+                    producer.join(timeout=0.1)
             while True:
                 try:
                     kind, payload = wave_q.get_nowait()
@@ -1094,7 +1145,6 @@ def main() -> None:
                         shutil.rmtree(payload[0], ignore_errors=True)
                 except queue.Empty:
                     break
-            producer.join(timeout=15)
 
     elapsed_s = time.monotonic() - t_run0
     if out_is_repo and rank == 0 and total_pages_ok > 0:
@@ -1104,7 +1154,7 @@ def main() -> None:
     summary = {
         "pages_ok": total_pages_ok,
         "pages_failed": total_pages_err,
-        "pages_skipped_prior": len(skip_ids),
+        "pages_skipped_prior": skipped_counter[0],
         "unresolved_prior_errors": unresolved_prior,
         "zero_block_pages": total_zero_block_pages,
         "total_crops": total_crops,
