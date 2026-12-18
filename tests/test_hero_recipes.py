@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 import tempfile
@@ -135,6 +136,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         lighton = _load_script("ocr/lighton-ocr3-saturate.py", "lighton_ocr3_sat_test")
         ovis = _load_script("ocr/ovis-ocr2-saturate.py", "ovis_ocr2_sat_test")
         xiaomi = _load_script("ocr/xiaomi-ocr-0-saturate.py", "xiaomi_ocr0_sat_test")
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_test")
         cohere = _load_script("transcription/cohere-transcribe-2-saturate.py", "cohere_sat_test")
         qwen = _load_script("video/qwen38-caption.py", "qwen38_cap_test")
 
@@ -188,12 +190,20 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             self.assertIn("ds:org/fresh-ovis", created)
             xiaomi.ensure_private_dataset("org/fresh-xiaomi")
             self.assertIn("ds:org/fresh-xiaomi", created)
+            paddle_sat.ensure_private_output("hf://datasets/org/fresh-paddle/data")
+            self.assertIn("ds:org/fresh-paddle", created)
+            paddle_sat.ensure_private_output("hf://buckets/org/fresh-paddle-bkt/preds")
+            self.assertIn("b:org/fresh-paddle-bkt", created)
             with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
                 lighton.ensure_private_dataset("org/gated")
+            with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
+                paddle_sat.ensure_private_output("hf://datasets/org/gated/data")
             with self.assertRaises(SystemExit):
                 ovis.ensure_private_dataset("org/pub")
             with self.assertRaises(SystemExit):
                 xiaomi.ensure_private_dataset("org/pub")
+            with self.assertRaises(SystemExit):
+                paddle_sat.ensure_private_output("/tmp/local-paddle")
 
             cohere.ensure_private_output("hf://buckets/org/fresh-bucket/out", False)
             self.assertIn("b:org/fresh-bucket", created)
@@ -338,11 +348,12 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertIs(recorded["save"], False)
         self.assertTrue(recorded["exited"])
 
-        # 3. Structural check across all 4 vLLM hero scripts: save=False, Engine/pump outside cache try
+        # 3. Structural check across all vLLM hero scripts: save=False, Engine/pump outside cache try
         vllm_scripts = (
             "ocr/lighton-ocr3-saturate.py",
             "ocr/ovis-ocr2-saturate.py",
             "ocr/xiaomi-ocr-0-saturate.py",
+            "ocr/paddleocr-vl-1.8-saturate.py",
             "transcription/cohere-transcribe-2-saturate.py",
             "embeddings/generate-embeddings-saturate.py",
             "video/qwen38-caption.py",
@@ -379,6 +390,218 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
                 }
                 self.assertNotIn("Engine", inner_names, f"{rel} wraps Engine inside fail-open compile_cache try!")
                 self.assertNotIn("pump", inner_names, f"{rel} wraps pump inside fail-open compile_cache try!")
+
+    def test_paddle_saturate_helpers_shard_card_and_image_decoder(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_helpers_test")
+        self.assertEqual(paddle_sat.parse_shard("0/4"), (0, 4))
+        self.assertEqual(paddle_sat.parse_shard("3/4"), (3, 4))
+        with self.assertRaises(Exception):
+            paddle_sat.parse_shard("4/4")
+        self.assertEqual(paddle_sat.prompt_for_label("table"), "Table Recognition:")
+        self.assertEqual(paddle_sat.prompt_for_label("display_formula"), "Formula Recognition:")
+        self.assertEqual(paddle_sat.prompt_for_label("paragraph_title"), "OCR:")
+        self.assertEqual(paddle_sat.hub_target("hf://buckets/org/bkt/sub"), ("bucket", "org/bkt"))
+        self.assertEqual(paddle_sat.hub_target("hf://datasets/org/ds/data"), ("dataset", "org/ds"))
+        self.assertIsNone(paddle_sat.hub_target("/tmp/local"))
+
+        # Card redacts HF tokens, replaces only output positional, and omits stray `--` after URL
+        ns = types.SimpleNamespace(input="org/in", output="org/out")
+        md = paddle_sat.build_card_markdown(ns, argv=["org/in", "org/out", "--private", "hf_abcdefghijklmnopqrstuvwxyz"])
+        self.assertIn("## Reproduction", md)
+        self.assertIn("<output>", md)
+        self.assertIn("hf_***", md)
+        self.assertNotIn("hf_abcdefghijklmnopqrstuvwxyz", md)
+        self.assertNotIn("paddleocr-vl-1.8-saturate.py -- ", md)
+
+    def test_paddle_saturate_corrupt_image_stem_shard_and_unresolved_prior_errors(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_p1_test")
+
+        # 1. Undecoded Hub dataset yields valid / corrupt / valid bytes cleanly without aborting iteration,
+        #    and unresolved prior errors in the shard are counted accurately.
+        class FakeDsImage:
+            def __init__(self, decode: bool = True) -> None:
+                self.decode = decode
+
+        class FakeStream:
+            def __init__(self, rows: list[dict[str, Any]]) -> None:
+                self._rows = rows
+                self.features = {"image": FakeDsImage(decode=True)}
+                self.info = types.SimpleNamespace(config_name="default")
+                self.cast_called_decode_false = False
+
+            def cast_column(self, col: str, feat: FakeDsImage) -> FakeStream:
+                if col == "image" and feat.decode is False:
+                    self.cast_called_decode_false = True
+                return self
+
+            def __iter__(self):
+                return iter(self._rows)
+
+        stream = FakeStream([
+            {"id": "p0", "image": {"bytes": b"VALID_0"}},
+            {"id": "p1", "image": {"bytes": b"CORRUPT_BYTES"}},
+            {"id": "p2", "image": {"bytes": b"VALID_2"}},
+            {"id": "p3", "image": {"bytes": b"PRIOR_ERR"}},
+        ])
+        fake_datasets = types.ModuleType("datasets")
+        setattr(fake_datasets, "Image", FakeDsImage)
+        setattr(fake_datasets, "load_dataset", lambda *a, **kw: stream)
+        fake_sat = types.ModuleType("saturate")
+        setattr(fake_sat, "shard_of", lambda rid, world: 0)
+        setattr(fake_sat, "bucket_rows", lambda *a, **kw: iter(()))
+
+        ns = types.SimpleNamespace(
+            input="org/scans", config=None, split="train", image_column="image",
+            id_column="id", limit=None, stem_ids=False,
+        )
+        unresolved = [0]
+        skipped = [0]
+        with mock.patch.dict(sys.modules, {"datasets": fake_datasets, "saturate": fake_sat}):
+            got = list(paddle_sat.iter_input_pages(ns, 0, 1, {"p3", "unrelated_other_shard"}, {"p3"}, unresolved, skipped))
+        self.assertTrue(stream.cast_called_decode_false)
+        self.assertEqual([pid for pid, _ in got], ["p0", "p1", "p2"])
+        self.assertEqual(unresolved[0], 1)
+        self.assertEqual(skipped[0], 1)  # shard-local skip count excludes unrelated_other_shard!
+
+        # 2. `--stem-ids` validates stem uniqueness BEFORE applying resume `skip_ids` so a rerun
+        #    cannot silently skip a stem collision (`a/page01.jpg`, `b/page01.png`), even when
+        #    `page01` is already in `skip_ids`!
+        seen_ids_fn: list[Any] = []
+
+        def fake_bucket_rows(pattern: str, *, ids: Any = "path", skip: Any = None, limit: Any = None, read: bool = True, shard: Any = None):
+            seen_ids_fn.append((ids, read, skip))
+            paths = ["buckets/org/b/a/page01.jpg", "buckets/org/b/b/page01.png"]
+            for p in paths:
+                rid = ids(p) if callable(ids) else p
+                if skip and rid in skip:
+                    continue
+                yield rid, {"path": p, "bytes": b"x"}
+
+        setattr(fake_sat, "bucket_rows", fake_bucket_rows)
+        ns_bkt = types.SimpleNamespace(
+            input="hf://buckets/org/b/**/*.jpg", config=None, split="train", image_column="image",
+            id_column=None, limit=None, stem_ids=True,
+        )
+        with mock.patch.dict(sys.modules, {"saturate": fake_sat}):
+            with self.assertRaises(SystemExit):
+                list(paddle_sat.iter_input_pages(ns_bkt, 0, 4, {"page01"}, set(), [0]))
+        self.assertTrue(callable(seen_ids_fn[0][0]))
+        self.assertIs(seen_ids_fn[0][1], False)  # pre-pass ran with read=False before skip!
+        self.assertEqual(seen_ids_fn[0][0]("buckets/org/b/a/page01.jpg"), "page01")
+        self.assertEqual(seen_ids_fn[0][0]("buckets/org/b/b/page01.png"), "page01")
+
+        # 3. Path-backed remote Hub image (`{"bytes": None, "path": "hf://..."}`) uses datasets.Image.decode_example
+        decoded_calls: list[dict[str, Any]] = []
+
+        class FakePILImg:
+            mode = "RGB"
+            size = (10, 10)
+            info: dict[str, Any] = {}
+
+            def convert(self, m: str) -> FakePILImg:
+                return self
+
+        class FakeDecodeDsImage:
+            def __init__(self, decode: bool = True) -> None:
+                self.decode = decode
+
+            def decode_example(self, val: dict[str, Any]) -> FakePILImg:
+                decoded_calls.append(val)
+                return FakePILImg()
+
+        fake_pil = types.ModuleType("PIL")
+        fake_pil_img_mod = types.ModuleType("PIL.Image")
+        setattr(fake_pil_img_mod, "Image", FakePILImg)
+        setattr(fake_pil_img_mod, "MAX_IMAGE_PIXELS", 100)
+        fake_pil_ops = types.ModuleType("PIL.ImageOps")
+        setattr(fake_pil_ops, "exif_transpose", lambda im: im)
+        setattr(fake_pil, "Image", fake_pil_img_mod)
+        setattr(fake_pil, "ImageOps", fake_pil_ops)
+        fake_ds2 = types.ModuleType("datasets")
+        setattr(fake_ds2, "Image", FakeDecodeDsImage)
+        with mock.patch.dict(
+            sys.modules,
+            {"PIL": fake_pil, "PIL.Image": fake_pil_img_mod, "PIL.ImageOps": fake_pil_ops, "datasets": fake_ds2},
+        ):
+            res = paddle_sat.to_rgb_pil({"bytes": None, "path": "hf://datasets/org/ds/img.jpg"}, 2400)
+        self.assertIsInstance(res, FakePILImg)
+        self.assertEqual(len(decoded_calls), 1)
+
+    def test_paddle_saturate_otsl_to_html_conversion(self) -> None:
+        paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_otsl_test")
+
+        # 1. Native OTSL with headers, colspan (<lcel>), rowspan (<ucel>), 2D span (<xcel>), and HTML escaping
+        otsl = (
+            "<ched>Depth &amp; <15><lcel><ched>B<nl>"
+            "<fcel>1<fcel>2<ucel><nl>"
+            "<fcel>Block<lcel><ecel><nl>"
+            "<ucel><xcel><fcel>End<nl>"
+        )
+        out = paddle_sat.otsl_to_html(otsl)
+        self.assertEqual(
+            out,
+            "<table><tbody>"
+            '<tr><th colspan="2">Depth &amp;amp; &lt;15&gt;</th><th rowspan="2">B</th></tr>'
+            "<tr><td>1</td><td>2</td></tr>"
+            '<tr><td colspan="2" rowspan="2">Block</td><td></td></tr>'
+            "<tr><td>End</td></tr>"
+            "</tbody></table>",
+        )
+
+        # 2. Impossible boundary spans (lcel at col 0, ucel at row 0) sanitize cleanly to empty cells
+        bad_bounds = "<lcel>bad<ucel>bad2<nl><xcel><fcel>ok<nl>"
+        out_bad = paddle_sat.otsl_to_html(bad_bounds)
+        self.assertNotIn("<lcel", out_bad)
+        self.assertNotIn("<ucel", out_bad)
+        self.assertIn("<td>ok</td>", out_bad)
+
+        # 3. Existing leading HTML <table>/<tr> and non-cell prose pass through untouched
+        html_tbl = "<table><tr><td>already</td></tr></table>"
+        self.assertEqual(paddle_sat.postprocess_block_text("table", html_tbl), html_tbl)
+        self.assertEqual(paddle_sat.postprocess_block_text("text", "<fcel>literal"), "<fcel>literal")
+        # Bare <nl> without any OTSL cell token must NOT trigger conversion or drop prose
+        self.assertEqual(paddle_sat.otsl_to_html("ordinary prose <nl> continued"), "ordinary prose <nl> continued")
+
+        # 3b. Literal `<trace>` or `<tr>` inside an OTSL cell MUST convert & escape cleanly!
+        tricky = "<fcel>A<trace> & B<fcel>C<tr>D<nl>"
+        out_tricky = paddle_sat.otsl_to_html(tricky)
+        self.assertEqual(
+            out_tricky,
+            "<table><tbody><tr><td>A&lt;trace&gt; &amp; B</td><td>C&lt;tr&gt;D</td></tr></tbody></table>",
+        )
+
+        # 3c. Partial rectangular 2D span (<ucel> without matching <xcel>) does not swallow neighbor cell
+        partial_2d = "<fcel>Top<lcel><nl><ucel><fcel>Keep<nl>"
+        out_p2d = paddle_sat.otsl_to_html(partial_2d)
+        self.assertIn("<td>Keep</td>", out_p2d)
+        self.assertIn('<td colspan="2">Top</td>', out_p2d)
+
+        # 4. Runaway OTSL table is bounded by MAX_TABLE_ROWS / MAX_TABLE_COLS / MAX_TABLE_SPAN
+        huge = "".join("<fcel>x" * 60 + "<nl>" for _ in range(150))
+        out_huge = paddle_sat.otsl_to_html(huge)
+        self.assertEqual(out_huge.count("<tr>"), paddle_sat.MAX_TABLE_ROWS)
+        self.assertEqual(out_huge.split("</tr>", 1)[0].count("<td>"), paddle_sat.MAX_TABLE_COLS)
+
+        wide_span = "<fcel>Wide" + "<lcel>" * 30 + "<nl>"
+        out_wide = paddle_sat.otsl_to_html(wide_span)
+        self.assertIn(f'colspan="{paddle_sat.MAX_TABLE_SPAN}"', out_wide)
+
+        # 5. SERVING dict must be ast.literal_eval-able by external agents without importing the script
+        src = (ROOT / "ocr/paddleocr-vl-1.8-saturate.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        serving_node = next(
+            node.value
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "SERVING"
+            and node.value is not None
+        )
+        parsed_serving = ast.literal_eval(serving_node)
+        self.assertEqual(parsed_serving["model"], "PaddlePaddle/PaddleOCR-VL-1.8")
+        # Crop pump disables fail_fast so per-crop errors reach page-level accounting
+        self.assertIn("fail_fast=0", src)
+        self.assertIn('TemporaryDirectory(prefix="pvl18-waves-")', src)
 
 
 class PurePythonTypecheckSmokeTests(unittest.TestCase):
