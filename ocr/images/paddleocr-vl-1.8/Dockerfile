@@ -1,6 +1,7 @@
 # PaddleOCR-VL-1.8 two-stage runtime for Hugging Face Jobs: cr.hf.co/uv-scripts/paddleocr-vl-1.8
 #
-# - Stock vllm/vllm-openai:v0.30.0 (amd64 digest-pinned) provides `vllm serve` for the 0.9B VLM.
+# - Stock vllm/vllm-openai:v0.34.0 (amd64 digest-pinned) provides `vllm serve` for the 0.9B VLM
+#   (includes vLLM #61458 batched PaddleOCR-VL vision encoder + PyTorch 2.14 / Triton 3.8).
 # - Isolated `/opt/paddle` venv holds PaddlePaddle GPU 3.4.0 (cu129 — supports Ampere, Ada, Hopper,
 #   and Blackwell sm_120) + PaddleOCR 3.8.0 (`paddleocr[doc-parser]`) + headless OpenCV so:
 #     1. Paddle never conflicts with vLLM's system Python packages.
@@ -8,7 +9,7 @@
 #     3. `uv` is installed on PATH for `hf jobs uv run` with lightweight outer-script dependencies.
 # - Model weights (`PaddlePaddle/PP-DocLayoutV4` and `PaddlePaddle/PaddleOCR-VL-1.8`) are not baked
 #   into the image; they pull from Hugging Face Hub at runtime.
-FROM vllm/vllm-openai:v0.30.0@sha256:5f5e535216848d0c52159c8c13a0af04be5f6fe1a84e79914300610796f76d40
+FROM vllm/vllm-openai:v0.34.0@sha256:cf5b2fdd087eb4f6d261736967cc5cde974bd22ff4df50365f8fa419b6b4c484
 
 ARG UV_VERSION=0.13.6
 

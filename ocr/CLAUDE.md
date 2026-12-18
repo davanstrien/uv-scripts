@@ -91,7 +91,7 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `lighton-ocr3-live.py` | 🧪 | saturate + vLLM `:v0.30.0` | rtx-pro-6000 | experimental: `lighton-ocr3-saturate.py` + `--live-port` page (finished pages at the run's pace; `?view=single`) |
 | `paddleocr-vl-1.5.py` | ✅ | transformers | l4x1 | not vLLM (server-only upstream); single-image |
 | `paddleocr-vl-1.6.py` | ✅ | vLLM | l4x1 | smart-resize ~1M px; SOTA OmniDocBench |
-| `paddleocr-vl-1.8.py` | ✅+image | PaddleOCR 3.8 + vLLM `:v0.30.0` (`cr.hf.co`) | a10g-small | official 2-stage pipeline (`PP-DocLayoutV4` + `vllm serve` via `/opt/paddle` cu129 venv); headings, HTML tables, `--keep-labels`, `--use-layout-deform`, `--save-blocks` |
+| `paddleocr-vl-1.8.py` | ✅+image | PaddleOCR 3.8 + vLLM `:v0.34.0` (`cr.hf.co`) | a10g-small | official 2-stage pipeline (`PP-DocLayoutV4` + `vllm serve` via `/opt/paddle` cu129 venv); headings, HTML tables, `--keep-labels`, `--use-layout-deform`, `--save-blocks` |
 | `paddleocr-vl.py` | ✅ | vLLM | l4x1 | |
 | `dots-ocr.py` | ✅ | vLLM (stable) | l4x1 | `--max-model-len` 32768; no internal resize |
 | `dots-ocr-1.5.py` | ✅ | vLLM 0.17.1 | l4x1 | see gotcha (`content_format`, mirror, bbox space) |
@@ -187,10 +187,13 @@ robust on hard/degraded scans**. Serving setup (SGLang pin `lmsysorg/sglang:v0.5
 
 ### `paddleocr-vl-1.8.py` — official two-stage pipeline on a public `cr.hf.co` image
 `PaddlePaddle/PaddleOCR-VL-1.8` (0.9B, Apache-2.0) keeps the same `PaddleOCRVLForConditionalGeneration`
-architecture as 1.5/1.6 (supported natively by `vllm/vllm-openai:v0.30.0`), paired with Stage-1
-`PaddlePaddle/PP-DocLayoutV4` (137 MB, pulled from HF Hub via `PADDLE_PDX_MODEL_SOURCE=huggingface`).
-Measured/learned 2026-12-03:
-- **Why a custom image (`cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.30.0`):** `paddlepaddle-gpu==3.3.1`
+architecture as 1.5/1.6 (supported natively by `vllm/vllm-openai:v0.34.0`, which adds batched vision
+encoding `#61458` — +10% OCR on `a10g-small`, +45% on `rtx-pro-6000` in 2026-12-18 A/B), paired with
+Stage-1 `PaddlePaddle/PP-DocLayoutV4` (137 MB, pulled from HF Hub via `PADDLE_PDX_MODEL_SOURCE=huggingface`).
+vLLM `>=0.31` rejects PaddleOCR's per-request `mm_processor_kwargs` with HTTP 400 unless `vllm serve`
+passes `--trust-request-mm-kwargs` (`#58830`), which `vllm_server()` now includes.
+Measured/learned 2026-12-03 (upgraded to `v0.34.0` 2026-12-18):
+- **Why a custom image (`cr.hf.co/uv-scripts/paddleocr-vl-1.8:1.8-vllm-0.34.0`, `1.8-vllm-0.30.0` preserved):** `paddlepaddle-gpu==3.3.1`
   from Paddle's `cu126` index silently returns garbage/0 blocks on Blackwell (`sm_120`, `rtx-pro-6000`),
   whereas `paddlepaddle-gpu==3.4.0` from `cu129` works across Ampere, Ada, Hopper, and Blackwell — but
   is a 3.1 GiB download from `paddlepaddle.org.cn` (6–11 min cold start per job). Baking `/opt/paddle`
