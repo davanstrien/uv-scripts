@@ -5,7 +5,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # flavor = "a100-large"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
@@ -80,7 +80,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 MODEL = "Qwen/Qwen3.8-27B"
-IMAGE = "vllm/vllm-openai:v0.32.0"
+IMAGE = "cr.hf.co/vllm/vllm:v0.32.0"
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 
 CAPTION_PROMPT = (
@@ -219,7 +219,7 @@ def main():
         ensure_private_output(args.output)
 
     if shutil.which("ffprobe") is None:
-        sys.exit("ffprobe not found — use the vllm/vllm-openai image (has it) or install ffmpeg")
+        sys.exit("ffprobe not found — use the cr.hf.co/vllm/vllm image (has it) or install ffmpeg")
 
     input_root = Path(args.input_dir).resolve()
     videos = sorted(p for p in input_root.rglob("*")

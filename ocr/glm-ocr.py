@@ -10,7 +10,7 @@
 # [tool.hf-jobs]
 # # >=v0.30.0: ships huggingface_hub>=1.31, which datasets>=5.1 imports (httpx). On v0.29.0,
 # # PYTHONPATH puts the image's older hub first and `import datasets` crashes.
-# image = "vllm/vllm-openai:v0.30.0"
+# image = "cr.hf.co/vllm/vllm:v0.30.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"
@@ -24,7 +24,7 @@ GLM-OCR is a compact 0.9B parameter OCR model achieving 94.62% on OmniDocBench V
 Uses CogViT visual encoder with GLM-0.5B language decoder and Multi-Token Prediction
 (MTP) loss for fast, accurate document parsing.
 
-NOTE: On Jobs, vLLM, torch and transformers come from the vllm/vllm-openai:v0.30.0
+NOTE: On Jobs, vLLM, torch and transformers come from the cr.hf.co/vllm/vllm:v0.30.0
 image pinned in the [tool.hf-jobs] header (`hf` CLI 1.32+). GLM-OCR needs vLLM
 >=0.16.0 (PR #33005) and transformers>=5.1.0; the image has both. To run on your
 own GPU: `uv run --with vllm==0.30.0 glm-ocr.py ...`.
@@ -39,7 +39,7 @@ Features:
 - MIT licensed
 
 Model: zai-org/GLM-OCR
-vLLM: vllm/vllm-openai:v0.30.0 image (see the header)
+vLLM: cr.hf.co/vllm/vllm:v0.30.0 image (see the header)
 Performance: 94.62% on OmniDocBench V1.5
 """
 
@@ -61,7 +61,7 @@ from PIL import Image
 from toolz import partition_all
 # Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
 # default uv-script image lacks (engine init then crashes). Greedy OCR doesn't use it; this
-# lets the plain default-image command work. On the vllm/vllm-openai image it's a harmless no-op.
+# lets the plain default-image command work. On the cr.hf.co/vllm/vllm image it's a harmless no-op.
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 # Same story for DeepGEMM: its init calls _find_cuda_home, which asserts on the
 # nvcc-less base image (a non-fatal warning that clutters the log and hides the real traceback).

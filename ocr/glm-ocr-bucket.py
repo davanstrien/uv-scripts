@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.29.0"
+# image = "cr.hf.co/vllm/vllm:v0.29.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"
@@ -56,7 +56,7 @@ from PIL import Image
 import os
 # Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
 # default uv-script image lacks (engine init then crashes). Greedy OCR doesn't use it; this
-# lets the plain default-image command work. On the vllm/vllm-openai image it's a harmless no-op.
+# lets the plain default-image command work. On the cr.hf.co/vllm/vllm image it's a harmless no-op.
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 from vllm import LLM, SamplingParams
 

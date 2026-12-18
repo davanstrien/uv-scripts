@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.29.0"
+# image = "cr.hf.co/vllm/vllm:v0.29.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -105,7 +105,7 @@ from dataclasses import dataclass
 #   unlimited-ocr2.py. Move them forward once a newer image passes a smoke test.
 SERVING: dict[str, Any] = {
     "model": "xiaomi-research/Xiaomi-OCR-0",
-    "images": {"vllm": "vllm/vllm-openai:v0.29.0", "sglang": "lmsysorg/sglang:v0.5.20-cu130"},
+    "images": {"vllm": "cr.hf.co/vllm/vllm:v0.29.0", "sglang": "lmsysorg/sglang:v0.5.20-cu130"},
     "context": 16384,
     "vllm_args": [
         "--limit-mm-per-prompt", '{"image": 1}',

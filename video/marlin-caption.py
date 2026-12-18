@@ -11,7 +11,7 @@
 # # top-level b12x module that the image lacks. The image's vllm (via PYTHONPATH) imports it and
 # # crashes (missing flashinfer/experimental/b12x/_api.py). Seen on v0.32.0 (2026-11-05);
 # # re-test before moving the tag. Local GPU: uv run --with vllm.
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"
@@ -43,7 +43,7 @@ Input:                            Output (one parquet dataset):
 Examples:
 
   # Caption a bucket of videos on HF Jobs (a10g-small handles ~24 concurrent 60s clips)
-  hf jobs uv run --image vllm/vllm-openai:v0.32.0 --flavor a10g-small \\
+  hf jobs uv run --image cr.hf.co/vllm/vllm:v0.32.0 --flavor a10g-small \\
       -s HF_TOKEN \\
       -v hf://buckets/user/my-videos:/input:ro \\
       marlin-caption.py /input hf://buckets/user/my-videos/captions
@@ -240,7 +240,7 @@ def main():
         ensure_private_output(args.output)
 
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
-        sys.exit("ffmpeg/ffprobe not found — use the vllm/vllm-openai image (has both) "
+        sys.exit("ffmpeg/ffprobe not found — use the cr.hf.co/vllm/vllm image (has both) "
                  "or install ffmpeg")
 
     input_root = Path(args.input_dir)

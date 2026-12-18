@@ -9,7 +9,7 @@
 #
 # [tool.hf-jobs]
 # # vllm, torch and transformers come from the image (PYTHONPATH). Local GPU: uv run --with vllm.
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "l4x1"
