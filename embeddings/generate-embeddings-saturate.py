@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.30.0"
+# image = "cr.hf.co/vllm/vllm:v0.30.0"
 # flavor = "a10g-small"
 # timeout = "2h"
 # secrets = ["HF_TOKEN"]
@@ -31,7 +31,7 @@ BAAI/bge-m3 276 rows/s, against 71 rows/s for generate-embeddings.py at full pre
 The server was ready 100 to 120 seconds after it started, so a run of a few hundred rows is
 quicker with generate-embeddings.py.
 
-On Jobs, the [tool.hf-jobs] header sets the vllm/vllm-openai:v0.30.0 image, the a10g-small
+On Jobs, the [tool.hf-jobs] header sets the cr.hf.co/vllm/vllm:v0.30.0 image, the a10g-small
 flavor, a 2h timeout and the HF_TOKEN secret (`hf` CLI 1.32+). --flavor and --timeout before
 the script override it.
 
@@ -67,7 +67,7 @@ import urllib.request
 import warnings
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/embeddings/raw/main/generate-embeddings-saturate.py"
-IMAGE = "vllm/vllm-openai:v0.30.0"
+IMAGE = "cr.hf.co/vllm/vllm:v0.30.0"
 
 
 def known_family_prefixes(model_id):

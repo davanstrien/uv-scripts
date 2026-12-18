@@ -9,7 +9,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.30.0"
+# image = "cr.hf.co/vllm/vllm:v0.30.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -148,7 +148,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-oc
 #   for page preparation.
 SERVING: dict[str, Any] = {
     "models": ["lightonai/LightOnOCR-3-0.8B", "lightonai/LightOnOCR-3-4B"],
-    "image": "vllm/vllm-openai:v0.30.0",
+    "image": "cr.hf.co/vllm/vllm:v0.30.0",
     "context": 18000,
     "serve_args": [
         "--default-chat-template-kwargs", '{"enable_thinking": false}',

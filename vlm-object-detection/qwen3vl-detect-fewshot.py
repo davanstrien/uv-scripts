@@ -13,7 +13,7 @@
 # # install a newer PyPI vllm and its deps; PYTHONPATH shadows that vllm but not new deps such
 # # as b12x, which the image's vllm then imports and crashes on (missing flashinfer module).
 # # Seen on v0.32.0 (2026-11-05); re-test before moving the tag. Local GPU: uv run --with vllm.
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a100-large"
@@ -199,7 +199,7 @@ def main(
     max_samples: Optional[int] = None,
     split: str = "train",
     # Defaults below assume Qwen3.6-35B-A3B on a100-large (80 GB) via the
-    # vllm/vllm-openai image. For smaller GPUs use Qwen/Qwen3.5-9B and lower
+    # cr.hf.co/vllm/vllm image. For smaller GPUs use Qwen/Qwen3.5-9B and lower
     # budgets, e.g.:
     #   --max-model-len 12288 --max-image-tokens 4096 --gpu-memory-utilization 0.92
     max_model_len: int = 32768,
@@ -474,7 +474,7 @@ Examples:
       --max-samples 20
 
   # HF Jobs (recommended config)
-  hf jobs uv run --image vllm/vllm-openai:v0.32.0 --flavor a100-large \\
+  hf jobs uv run --image cr.hf.co/vllm/vllm:v0.32.0 --flavor a100-large \\
       --python /usr/bin/python3 \\
       -e PYTHONPATH=/usr/local/lib/python3.12/dist-packages \\
       -s HF_TOKEN \\
@@ -484,7 +484,7 @@ Examples:
 
 Notes:
   Default --model is Qwen/Qwen3.6-35B-A3B (needs A100/80GB via
-  vllm/vllm-openai:v0.32.0 image). For smaller GPUs use Qwen/Qwen3.5-9B
+  cr.hf.co/vllm/vllm:v0.32.0 image). For smaller GPUs use Qwen/Qwen3.5-9B
   and lower --max-model-len / --max-image-tokens.
         """,
     )
@@ -620,7 +620,7 @@ if __name__ == "__main__":
         print(
             """
 hf jobs uv run \\
-    --image vllm/vllm-openai:v0.32.0 \\
+    --image cr.hf.co/vllm/vllm:v0.32.0 \\
     --flavor a100-large \\
     --python /usr/bin/python3 \\
     -e PYTHONPATH=/usr/local/lib/python3.12/dist-packages \\

@@ -14,7 +14,7 @@
 # # flashinfer-python wheel (0.7.2.post1) also ships a top-level b12x module that the image lacks.
 # # The image's vllm imports it and crashes (missing flashinfer/experimental/b12x/_api.py).
 # # Seen on v0.32.0 (2026-11-05); re-test before moving the tag. Local GPU: uv run --with vllm.
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "l4x1"

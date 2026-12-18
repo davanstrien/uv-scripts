@@ -11,7 +11,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.30.0"
+# image = "cr.hf.co/vllm/vllm:v0.30.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"
@@ -94,7 +94,7 @@ from PIL import Image
 from toolz import partition_all
 
 # Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
-# default uv-script image lacks (engine init then crashes). On the vllm/vllm-openai image it's
+# default uv-script image lacks (engine init then crashes). On the cr.hf.co/vllm/vllm image it's
 # a harmless no-op.
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 # DeepGEMM's init asserts on a missing nvcc (non-fatal traceback); OCR doesn't need it.

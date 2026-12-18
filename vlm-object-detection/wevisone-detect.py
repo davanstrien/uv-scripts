@@ -11,7 +11,7 @@
 # [tool.hf-jobs]
 # # vllm, torch and transformers come from the image (PYTHONPATH). Do not list them above: uv
 # # would install the newest PyPI vllm deps next to the image's vllm and break it.
-# image = "vllm/vllm-openai:v0.32.0"
+# image = "cr.hf.co/vllm/vllm:v0.32.0"
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"

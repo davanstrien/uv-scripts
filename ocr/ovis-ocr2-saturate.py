@@ -6,7 +6,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.22.1"
+# image = "cr.hf.co/vllm/vllm:v0.22.1"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -92,7 +92,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/ovis-ocr2-
 # Throughput receipt (a10g-small, 20 pages): 4,057 tok/s, window ramped to 32.
 SERVING: dict[str, Any] = {
     "model": "ATH-MaaS/OvisOCR2",
-    "image": "vllm/vllm-openai:v0.22.1",
+    "image": "cr.hf.co/vllm/vllm:v0.22.1",
     "max_model_len": 32768,
     "serve_args": [
         "--limit-mm-per-prompt", '{"image": 1}',
