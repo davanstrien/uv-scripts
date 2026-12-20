@@ -3,6 +3,8 @@
 # requires-python = ">=3.10"
 # dependencies = [
 #   "falcon-perception>=1.0.0",
+#   # falcon-perception calls Tokenizer.token_to_id, removed in tokenizers 1.0.0
+#   "tokenizers<1",
 #   # tarball not git+: some GPU images have no `git` for uv to shell out to
 #   "bucketbag @ https://github.com/davanstrien/bucketbag/archive/refs/tags/v0.3.1.tar.gz",
 #   "pyarrow>=18",
@@ -59,11 +61,13 @@ import hashlib
 import io
 import json
 import time
+from typing import Any
 
 import fsspec
 import pyarrow as pa
 import pyarrow.parquet as pq
 from bucketbag import batched_files, boost, completed_keys, iter_keys, put_files
+from huggingface_hub import BucketFile
 from pycocotools import mask as mask_utils
 
 
@@ -130,7 +134,7 @@ def main():
                    help="scratch bytes per batch (RAM tmpfs). Default 2 GiB; 256 MiB with --embed-images, "
                         "whose bytes are also held ~4x in host RAM while a part is serialised")
     p.add_argument("--cudagraph", action="store_true", help="opt IN; off by default (host OOM)")
-    p.add_argument("--format", default="parquet", choices=["parquet", "jsonl"])
+    p.add_argument("--format", default="parquet", choices=["parquet", "jsonl"])  # uvj: ignore=UVJ003
     p.add_argument("--no-resume", action="store_true")
     p.add_argument("--embed-images", action="store_true",
                    help="also write the source image bytes into each part (see docstring)")
@@ -174,7 +178,7 @@ def main():
         # a resume must not mix part schemas: half the parts with an image column and half
         # without loads as nulls downstream, and the null rows crash the trainer's tree build
         first_part = next((f for f in iter_keys(args.out, prefix="part-", objects=True)
-                           if f.path.endswith(".parquet")), None)
+                           if isinstance(f, BucketFile) and f.path.endswith(".parquet")), None)
         if first_part is not None:
             with fsspec.open(f"hf://buckets/{args.out}/{first_part.path}", "rb") as fh:
                 existing = pq.read_schema(fh)
@@ -190,7 +194,8 @@ def main():
     # max_bytes silently and run unbounded against RAM-tmpfs scratch.
     keys = [
         f for f in iter_keys(args.src, prefix=args.prefix, objects=True)
-        if f.path.lower().endswith((".jpg", ".jpeg", ".png")) and f.path not in done
+        if isinstance(f, BucketFile)
+        and f.path.lower().endswith((".jpg", ".jpeg", ".png")) and f.path not in done
     ]
     if args.limit:
         keys = keys[: args.limit]
@@ -255,8 +260,9 @@ def main():
         dt = time.perf_counter() - t0
         gen_total += dt
 
-        rows = []
+        rows: list[dict[str, Any]] = []
         for (key, im, orig_size, raw), seq in zip(good, seqs):
+            assert orig_size is not None  # only successful loads reach `good`
             aux = seq.output_aux
             boxes = pair_bboxes(aux.bboxes_raw)
             masks = list(aux.masks_rle)

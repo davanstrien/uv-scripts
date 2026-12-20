@@ -7,6 +7,8 @@
 #     "torch>=2.5",
 #     "torchvision",
 #     "falcon-perception",
+#     # falcon-perception calls Tokenizer.token_to_id, removed in tokenizers 1.0.0
+#     "tokenizers<1",
 # ]
 #
 # [tool.uv-scripts]
@@ -99,7 +101,9 @@ def resolve_commit(revision: str) -> str:
     """Return the full commit sha for a branch, tag or commit of MODEL_ID."""
     if re.fullmatch(r"[0-9a-f]{40}", revision):
         return revision
-    return HfApi().model_info(MODEL_ID, revision=revision).sha
+    sha = HfApi().model_info(MODEL_ID, revision=revision).sha
+    assert sha is not None  # Hub always resolves a revision to its commit sha
+    return sha
 
 
 def label_for_commit(model_commit: str) -> str:
@@ -224,15 +228,15 @@ def main(
     output_dataset: str,
     image_column: str = "image",
     task_mode: str = "plain",
-    hf_token: str = None,
+    hf_token: str | None = None,
     split: str = "train",
-    max_samples: int = None,
+    max_samples: int | None = None,
     private: bool = False,
     shuffle: bool = False,
     seed: int = 42,
     output_column: str = "markdown",
     overwrite: bool = False,
-    config: str = None,
+    config: str | None = None,
     create_pr: bool = False,
     compile: bool = True,
     cudagraph: bool = True,
@@ -316,7 +320,7 @@ def main(
     for batch_idx, batch_start in enumerate(range(0, len(dataset), batch_size), 1):
         batch_end = min(batch_start + batch_size, len(dataset))
         logger.info(f"Batch {batch_idx}/{total_batches} ({batch_start}/{len(dataset)} done)")
-        batch_images = []
+        batch_images: list[Image.Image | str] = []
         for i in range(batch_start, batch_end):
             try:
                 batch_images.append(prepare_image(dataset[i][image_column]))

@@ -3,6 +3,8 @@
 # requires-python = ">=3.10"
 # dependencies = [
 #   "falcon-perception>=1.0.0",
+#   # falcon-perception calls Tokenizer.token_to_id, removed in tokenizers 1.0.0
+#   "tokenizers<1",
 #   "datasets>=4.5.0",
 #   "huggingface-hub>=1.12.0",
 #   "pillow",
@@ -82,6 +84,7 @@ import pathlib
 import platform
 import sys
 import time
+from typing import Any
 
 
 def stable_id(key):
@@ -116,7 +119,7 @@ def guard_mlx_memory(frac=0.55):
     5.4 MP took down a 32 GiB Mac whose MLX default ceiling was 30.4 GiB.
     """
     try:
-        import mlx.core as mx
+        import mlx.core as mx  # ty: ignore[import-not-found]  # macOS Apple Silicon backend only
 
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         mx.set_memory_limit(int(total * frac))
@@ -135,7 +138,9 @@ def src_images(spec):
     if spec.startswith(("http://", "https://")):
         from urllib.parse import unquote
 
-        yield unquote(spec.rsplit("/", 1)[-1])[:120], load_image(spec).convert("RGB")
+        im = load_image(spec)
+        assert im is not None  # load_image only returns None for a None input
+        yield unquote(spec.rsplit("/", 1)[-1])[:120], im.convert("RGB")
         return
     paths = sorted(globlib.glob(spec)) if any(c in spec for c in "*?[") else [spec]
     if not paths:
@@ -201,7 +206,7 @@ def save_preview(key, im, boxes, rles, out_dir):
         except Exception:
             continue
         if dec.shape != (H, W):  # mask is at model resolution -- NEAREST only
-            dec = np.array(Image.fromarray(dec).resize((W, H), Image.NEAREST))
+            dec = np.array(Image.fromarray(dec).resize((W, H), Image.Resampling.NEAREST))
         col = np.array([(255, 60, 60), (60, 160, 255), (80, 200, 120)][i % 3], dtype=np.float32)
         sel = dec > 0
         canvas[sel] = canvas[sel] * 0.65 + col * 0.35
@@ -345,7 +350,7 @@ def run_batch(model, tokenizer, items, prompt, args, backend, max_seq_len):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     s = p.add_mutually_exclusive_group(required=True)
-    s.add_argument("--image", help="path, URL, or glob ('scans/*.jpg')")
+    s.add_argument("--image", help="path, URL, or glob ('scans/*.jpg')")  # uvj: ignore=UVJ003
     s.add_argument("--dataset", help="Hub dataset repo id (streamed)")
     p.add_argument("--config")
     p.add_argument("--split", default="train")
@@ -357,7 +362,7 @@ def main():
                    help="where results go. A path ending .json/.jsonl/.parquet writes that file "
                         "locally; anything else is treated as a Hub dataset repo id. Omit for "
                         "stdout + previews only.")
-    p.add_argument("--json", action="store_true",
+    p.add_argument("--json", action="store_true",  # uvj: ignore=UVJ003
                    help="also print the records as JSON on stdout (for piping / agents)")
     p.add_argument("--private", action="store_true")
     p.add_argument("--limit", type=int, default=None, help="3 for a sense check")
@@ -384,7 +389,7 @@ def main():
     from falcon_perception import PERCEPTION_MODEL_ID, build_prompt_for_task, load_and_prepare_model
     from pycocotools import mask as mask_utils
 
-    kw = {}
+    kw: dict[str, Any] = {}
     if backend == "torch":
         from falcon_perception import setup_torch_config
 
