@@ -113,7 +113,8 @@ Legend: ✅ production-ready · ⚠️ works only with a required pinned image �
 | `nuextract3.py`, `lfm2-extract.py`, `lfm2-vl-extract.py` | ✅ | vLLM | l4x1 | structured extraction |
 | `hunyuan-ocr.py` | ✅ | vLLM | l4x1 | **1.0, revision-pinned** (root repo became 1.5 in-place); `transformers<5.13` cap — see gotcha |
 | `hunyuan-ocr-1.5.py` | ✅ | vLLM | l4x1 | tracks repo root (=1.5); task-locked prompts; `transformers<5.13` cap — see gotcha |
-| `rolm-ocr.py`, `smoldocling-ocr.py`, `numarkdown-ocr.py`, `qianfan-ocr.py`, `firered-ocr.py`, `abot-ocr.py`, `olmocr2-vllm.py`, `dots-mocr.py` | ✅ | vLLM | varies | see `README.md` for flags |
+| `rolm-ocr.py`, `smoldocling-ocr.py`, `numarkdown-ocr.py`, `qianfan-ocr.py`, `firered-ocr.py`, `abot-ocr.py`, `dots-mocr.py` | ✅ | vLLM | varies | see `README.md` for flags |
+| `olmocr2-vllm.py` | ✅ | vLLM `:v0.29.0` | a10g-small | frozen 2026-12-20 (superseded by `lighton-ocr3.py`) — see README |
 | `falcon-ocr.py`, `falcon-ocr-bucket.py` | ✅ | falcon-perception | a10g-small | **v1, revision-pinned** (root repo became v1.5 in place); `falcon-ocr.py` frozen — see gotcha |
 | `falcon-ocr-1.5.py` | ✅ | falcon-perception | a10g-small | v1.5 release head, revision-pinned; active — see gotcha |
 | `pp-ocrv6.py`, `pp-doclayout.py` | ✅+image | PaddleOCR 3.8 / PaddleX (`cr.hf.co/uv-scripts/paddleocr:3.8-cu129`, cu129) | t4-small | classical det+rec / layout; shared cu129 image (T4/A10G/Blackwell); dataset **or** bucket I/O |
