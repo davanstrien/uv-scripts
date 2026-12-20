@@ -1,12 +1,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate==0.3.4",
+#     "saturate==0.3.7",
 #     "bucketbag @ https://github.com/davanstrien/bucketbag/archive/refs/tags/v0.3.1.tar.gz",
-#     # Granite Docling V2 landed after vLLM 0.34.0; drop the nightly index and exact
-#     # transformers pin once a stable vLLM release supports it.
-#     "vllm>=0.34.1.dev0",
-#     "transformers==5.23.0",
 #     "docling-core>=2.100.0",
 #     "pypdfium2",
 #     "pillow>=10",
@@ -14,23 +10,10 @@
 #     "httpx",
 # ]
 #
-# [tool.uv]
-# prerelease = "if-necessary-or-explicit"
-#
-# [[tool.uv.index]]
-# name = "vllm-nightly"
-# # Pinned commit index (v0.34.1rc1.dev394+g74fe4c1b3, both x86_64 and aarch64):
-# # the floating /nightly pointer can temporarily ship aarch64-only wheels.
-# url = "https://wheels.vllm.ai/74fe4c1b3d441352da098039a868f12a49529ee4"
-# explicit = true
-#
-# [tool.uv.sources]
-# vllm = { index = "vllm-nightly" }
-#
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/vllm:v0.35.0"
 # flavor = "a10g-small"
 # timeout = "4h"
-# env = { VLLM_USE_FLASHINFER_SAMPLER = "0", VLLM_USE_DEEP_GEMM = "0" }
 # secrets = ["HF_TOKEN"]
 # ///
 """
@@ -63,8 +46,8 @@ per-format `.complete.<fmt>` marker once every page has been written for that fo
 
 Examples:
 
-  # Bucket to bucket on HF Jobs (flavor, env guards, timeout and HF_TOKEN come from
-  # the [tool.hf-jobs] header; needs hf CLI 1.32+):
+  # Bucket to bucket on HF Jobs (image providing vllm serve, flavor, timeout and HF_TOKEN
+  # come from the [tool.hf-jobs] header; needs hf CLI 1.32+):
   hf jobs uv run \\
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-bucket.py \\
       hf://buckets/uv-scripts/ocr-demo/demo \\
@@ -77,15 +60,17 @@ Examples:
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-bucket.py \\
       /input /output --formats md json
 
-  # Local GPU:
-  uv run granite-docling-v2-bucket.py ./scans ./output --formats md json
+  # Local GPU (vLLM comes from the image on Jobs, so pass it with --with locally):
+  uv run --with vllm==0.35.0 granite-docling-v2-bucket.py ./scans ./output --formats md json
 
 Model: ibm-granite/granite-docling-v2-2b (2.5B; 2.7B with MTP heads; Apache-2.0).
 Upstream defaults kept from the model card: 144 DPI PDF rendering with `pypdfium2`,
 `<doclang>` prompt, greedy decoding (`temperature=0.0`), `max_tokens=16384`,
 `skip_special_tokens=False`, `--model-impl transformers`, and 3-token MTP speculative
-decoding (`--no-mtp` disables it). Temporary nightly vLLM + `transformers==5.23.0` pin
-until Granite Docling V2 ships in a stable vLLM release.
+decoding (`--no-mtp` disables it). Runs on the `cr.hf.co/uv-scripts/vllm:v0.35.0` image (a
+preserved-digest mirror of `vllm/vllm-openai:v0.35.0`; stable vLLM 0.35.0 ships Granite
+Docling V2 + MTP); the script's uv env only installs `saturate`, `docling-core` and the
+page-rendering/IO packages.
 
 The SERVING dict below is the per-model tuning prior. Agents can `ast.literal_eval` it
 without running the script; the script itself consumes it.
@@ -104,6 +89,8 @@ import logging
 import multiprocessing
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -114,15 +101,15 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import httpx
 
-# Env guards for the bare uv image (no nvcc): also declared in [tool.hf-jobs].env for Jobs,
-# and set here so local `uv run` works identically.
-os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
-os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
-
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("granite-docling-v2-bucket")
+
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which hosts
+# without a matching nvcc lack (engine init then crashes). On the engine image it is a harmless
+# no-op. Must be set before saturate spawns `vllm serve`.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 DEFAULT_MODEL = "ibm-granite/granite-docling-v2-2b"
 VALID_TASKS = ("ocr", "table", "formula", "picture", "code", "layout", "detailed")
@@ -135,7 +122,7 @@ BUCKET_SCHEME = "hf://buckets/"
 # - context 32768, serve_args, mtp_args, temperature 0.0, max_tokens 16384,
 #   skip_special_tokens False, pdf_dpi 144: ibm-granite/granite-docling-v2-2b README, verbatim.
 # - pages_per_gib / api_servers: house sizing (see lighton-ocr3-saturate.py and SERVING.md).
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "ibm-granite/granite-docling-v2-2b",
     "context": 32768,
     "serve_args": [
@@ -173,12 +160,17 @@ class RenderedPage:
 
 
 def check_cuda_availability() -> None:
-    import torch
-
-    if not torch.cuda.is_available():
-        logger.error("CUDA is not available. This script requires a GPU.")
+    """Exit clearly when no CUDA GPU is visible (torch lives in the engine image, not this uv env)."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None and visible.strip() in ("", "-1"):
+        logger.error("CUDA is disabled via CUDA_VISIBLE_DEVICES=%r. This script requires a GPU.", visible)
         sys.exit(1)
-    logger.info("CUDA available. GPU: %s", torch.cuda.get_device_name(0))
+    nvidia_smi = shutil.which("nvidia-smi")
+    result = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True, check=False) if nvidia_smi else None
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        logger.error("CUDA is not available (no GPU detected by `nvidia-smi`). This script requires a GPU.")
+        sys.exit(1)
+    logger.info("CUDA available. GPUs:\n%s", result.stdout.strip())
 
 
 def build_prompt(tasks: list[str] | None) -> str:
@@ -778,8 +770,8 @@ async def run_async(args: argparse.Namespace) -> None:
         )
 
     if args.verbose:
-        logger.info("--- Package versions ---")
-        for pkg in ["vllm", "transformers", "torch", "saturate", "docling-core", "pypdfium2", "bucketbag", "httpx"]:
+        logger.info("--- Package versions (uv env) ---")
+        for pkg in ["saturate", "docling-core", "pillow", "pypdfium2", "bucketbag", "httpx"]:
             try:
                 logger.info("  %s==%s", pkg, importlib.metadata.version(pkg))
             except importlib.metadata.PackageNotFoundError:

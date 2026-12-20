@@ -1,32 +1,15 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.4",
-#     # Granite Docling V2 landed after vLLM 0.34.0; drop the nightly index and exact
-#     # transformers pin once a stable vLLM release supports it.
-#     "vllm>=0.34.1.dev0",
-#     "transformers==5.23.0",
+#     "saturate[hf]==0.3.7",
 #     "docling-core>=2.100.0",
 #     "pillow>=10",
 # ]
 #
-# [tool.uv]
-# prerelease = "if-necessary-or-explicit"
-#
-# [[tool.uv.index]]
-# name = "vllm-nightly"
-# # Pinned commit index (v0.34.1rc1.dev394+g74fe4c1b3, both x86_64 and aarch64):
-# # the floating /nightly pointer can temporarily ship aarch64-only wheels.
-# url = "https://wheels.vllm.ai/74fe4c1b3d441352da098039a868f12a49529ee4"
-# explicit = true
-#
-# [tool.uv.sources]
-# vllm = { index = "vllm-nightly" }
-#
 # [tool.hf-jobs]
+# image = "cr.hf.co/uv-scripts/vllm:v0.35.0"
 # flavor = "a10g-small"
 # timeout = "4h"
-# env = { VLLM_USE_FLASHINFER_SAMPLER = "0", VLLM_USE_DEEP_GEMM = "0" }
 # secrets = ["HF_TOKEN"]
 # ///
 """
@@ -41,9 +24,10 @@ The script starts `vllm serve` in the Job (with built-in 3-token MTP speculative
 and the `saturate` library drives it: adaptive concurrency, resumable parquet output and
 durable error rows.
 
-Run on HF Jobs. Its [tool.hf-jobs] header declares the GPU flavor, bare-image vLLM env
-guards, timeout and HF_TOKEN secret (`hf` CLI 1.32+). Flags on the command line override
-the header:
+Run on HF Jobs. Its [tool.hf-jobs] header declares the `cr.hf.co/uv-scripts/vllm:v0.35.0` image
+(a preserved-digest mirror of `vllm/vllm-openai:v0.35.0`; provides `vllm serve`; Granite Docling
+V2 and MTP shipped in stable vLLM 0.35.0), the GPU flavor, timeout and HF_TOKEN secret
+(`hf` CLI 1.32+). Flags on the command line override the header:
 
   hf jobs uv run --detach \\
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-saturate.py \\
@@ -98,9 +82,11 @@ Upstream settings kept (from ibm-granite/granite-docling-v2-2b model card):
   (required: DocLang tags and location coordinates are special tokens).
 - Prompts: `<doclang>` by default, or `<doclang> [<t1>, <t2>]` built strictly with card
   punctuation from `--tasks`.
-- Temporary pin: installs `vllm` nightly (`wheels.vllm.ai/nightly`) and `transformers==5.23.0`
-  verbatim from the model card on the default uv image; move to a pinned stable `vllm` wheel
-  or `vllm/vllm-openai` image once Granite Docling V2 ships in a stable vLLM release.
+- Engine image: `cr.hf.co/uv-scripts/vllm:v0.35.0` (preserved-digest mirror of
+  `vllm/vllm-openai:v0.35.0`) provides `vllm serve` (vLLM 0.35.0 ships Granite Docling V2 + MTP);
+  the script's own uv env only installs `saturate[hf]`, `docling-core`
+  and `pillow`. The 500M sibling's client-side density router (`--route auto`) lazily imports
+  `torch`/`transformers` from the image's matching Python dist-packages.
 
 The SERVING dict below is the per-model tuning prior. Agents can `ast.literal_eval` it
 without running the script; the script itself consumes it.
@@ -118,11 +104,12 @@ import re
 import shlex
 import sys
 import threading
+from typing import Any
 
-# Env guards for the bare uv image (no nvcc): also declared in [tool.hf-jobs].env for Jobs,
-# and set here so local `uv run` works identically.
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which hosts
+# without a matching nvcc lack (engine init then crashes). On the engine image it is a harmless
+# no-op. Must be set before saturate spawns `vllm serve`.
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
-os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-saturate.py"
 DEFAULT_MODEL = "ibm-granite/granite-docling-v2-2b"
@@ -139,7 +126,7 @@ VALID_TASKS = ("ocr", "table", "formula", "picture", "code", "layout", "detailed
 # - pages_per_gib / api_servers: house saturate sizing (see lighton-ocr3-saturate.py and
 #   SERVING.md); use 4 API server processes only when CPU_CORES >= 12 so small flavors
 #   (a10g-small, l4x1) keep memory and CPU for page preparation.
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "ibm-granite/granite-docling-v2-2b",
     "context": 32768,
     "serve_args": [
@@ -161,10 +148,18 @@ SERVING = {
 
 
 def check_cuda_availability() -> None:
-    import torch
+    """Exit clearly when no CUDA GPU is visible (torch lives in the engine image, not this uv env)."""
+    import shutil
+    import subprocess
 
-    if not torch.cuda.is_available():
-        print("CUDA is not available. This script requires a GPU.", file=sys.stderr)
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None and visible.strip() in ("", "-1"):
+        print(f"CUDA is disabled via CUDA_VISIBLE_DEVICES={visible!r}. This script requires a GPU.", file=sys.stderr)
+        sys.exit(1)
+    nvidia_smi = shutil.which("nvidia-smi")
+    result = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True, check=False) if nvidia_smi else None
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        print("CUDA is not available (no GPU detected by `nvidia-smi`). This script requires a GPU.", file=sys.stderr)
         sys.exit(1)
 
 
@@ -262,10 +257,39 @@ def page_png(value, longest_edge: int = 0) -> bytes:
 
 def model_has_density_router(model_id: str, revision: str | None) -> bool:
     """Return True if the checkpoint declares a learned vision-token density router (e.g. 500M)."""
-    from transformers import AutoConfig
+    from huggingface_hub import hf_hub_download
 
-    cfg = AutoConfig.from_pretrained(model_id, revision=revision)
-    return bool(getattr(cfg, "density_router_hidden_size", None))
+    with open(hf_hub_download(model_id, "config.json", revision=revision), encoding="utf-8") as handle:
+        config = json.load(handle)
+    return bool(config.get("density_router_hidden_size"))
+
+
+def import_router_stack() -> tuple[Any, Any, Any]:
+    """Import torch + transformers for the 500M client-side density router.
+
+    The default 2B path never needs them: `vllm serve` comes from the engine image and this
+    uv env holds only saturate/docling-core. The image installs torch/transformers into its
+    own dist-packages, invisible to the uv env, so on ImportError fall back to appending the
+    dist-packages of the running interpreter's major.minor only (matching the C-extension ABI).
+    """
+    try:
+        import torch
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+    except ImportError:
+        dist_packages = f"/usr/local/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages"
+        if not os.path.isdir(dist_packages) or dist_packages in sys.path:
+            raise
+        sys.path.append(dist_packages)
+        try:
+            import torch
+            from transformers import AutoModelForImageTextToText, AutoProcessor
+        except ImportError as exc:
+            raise ImportError(
+                "--route auto on a density-router model needs torch and transformers: neither the "
+                f"script's uv env nor {dist_packages} provides them. Use --route fine or "
+                "--route coarse to skip the client-side router."
+            ) from exc
+    return torch, AutoModelForImageTextToText, AutoProcessor
 
 
 def parse_doclang(raw: str, save_json: bool) -> tuple[str, str | None, str | None]:
@@ -325,8 +349,8 @@ def parse_shard(spec: str) -> tuple[int, int]:
 
 
 def log_runtime_versions() -> None:
-    """Log resolved package versions to stderr for reproducibility (especially nightly vLLM)."""
-    pkgs = ("vllm", "transformers", "docling-core", "saturate")
+    """Log resolved uv-env package versions to stderr (the vLLM engine comes from the header image)."""
+    pkgs = ("docling-core", "saturate", "pillow", "datasets", "huggingface-hub")
     parts = []
     for pkg in pkgs:
         try:
@@ -473,8 +497,11 @@ def main() -> None:
     use_client_router = has_router and args.route == "auto"
 
     import pyarrow as pa
-    import torch
     from saturate import Auto, Engine, Fixed, dataset_rows, pump, shard_select
+
+    router_state: dict[str, Any] = {"lock": threading.Lock(), "fine": 0, "coarse": 0}
+    if use_client_router:
+        router_state["torch"], router_state["model_cls"], router_state["processor_cls"] = import_router_stack()
 
     prompt = build_prompt(args.tasks)
 
@@ -498,8 +525,6 @@ def main() -> None:
     if world > 1:
         rows = shard_select(rows, rank=rank, world=world)
 
-    router_state: dict = {"image_processor": None, "router": None, "lock": threading.Lock(), "fine": 0, "coarse": 0}
-
     def to_request(row: dict) -> dict:
         image = prepare_image(row[args.image_column], longest_edge=args.longest_edge)
         png = encode_png(image)
@@ -521,11 +546,12 @@ def main() -> None:
         }
         if has_router:
             if use_client_router:
+                router_torch = router_state["torch"]
                 inputs = router_state["image_processor"](images=[[image]], return_tensors="pt")
-                with router_state["lock"], torch.inference_mode():
+                with router_state["lock"], router_torch.inference_mode():
                     fine = bool(
                         router_state["router"].predict_fine_route(
-                            inputs["pixel_values"].to("cuda", dtype=torch.bfloat16),
+                            inputs["pixel_values"].to("cuda", dtype=router_torch.bfloat16),
                             inputs["pixel_attention_mask"].to("cuda"),
                         )[0]
                     )
@@ -609,13 +635,12 @@ def main() -> None:
     output = f"hf://datasets/{args.output_dataset}/data" if is_repo_id else args.output_dataset
     with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
         if use_client_router:
-            from transformers import AutoModelForImageTextToText, AutoProcessor
-
-            router_state["image_processor"] = AutoProcessor.from_pretrained(
+            router_torch = router_state["torch"]
+            router_state["image_processor"] = router_state["processor_cls"].from_pretrained(
                 args.model, revision=args.model_revision
             ).image_processor
-            router_model = AutoModelForImageTextToText.from_pretrained(
-                args.model, revision=args.model_revision, dtype=torch.bfloat16
+            router_model = router_state["model_cls"].from_pretrained(
+                args.model, revision=args.model_revision, dtype=router_torch.bfloat16
             ).model
             router_model.text_model = None
             router_state["router"] = router_model.to("cuda").eval()
@@ -634,10 +659,9 @@ def main() -> None:
                 schema=schema,
             )
         finally:
-            if router_state["router"] is not None:
+            if router_state.get("router") is not None:
                 del router_state["router"]
-                router_state["router"] = None
-                torch.cuda.empty_cache()
+                router_state["torch"].cuda.empty_cache()
         if has_router:
             routed = router_state["fine"] + router_state["coarse"]
             pct = (100.0 * router_state["fine"] / routed) if routed else 0.0

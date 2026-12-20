@@ -447,6 +447,28 @@ ARM wheels) — if a nightly-recipe install fails on resolution, wait and retry 
 
 ## Change log
 
+- **2026-12-18** — moved `granite-docling-v2-saturate.py` and `granite-docling-v2-bucket.py` (`core`)
+  onto `cr.hf.co/uv-scripts/vllm:v0.35.0`, a preserved-digest mirror of `vllm/vllm-openai:v0.35.0`
+  (`images/vllm/`; stable vLLM 0.35.0 ships Granite Docling V2 + MTP speculative decoding), and
+  bumped `saturate` to 0.3.7. Dropped the `vllm>=0.34.1.dev0` nightly index + `transformers==5.23.0`
+  pin and the `VLLM_USE_DEEP_GEMM=0` guard; kept a top-level `VLLM_USE_FLASHINFER_SAMPLER=0` default
+  so local `uv run` works on hosts without matching `nvcc` (harmless on the image). The image moved
+  to Python 3.14, so the uv env no longer sees torch/transformers: the CUDA preflight uses
+  `nvidia-smi -L`, density-router detection reads `config.json` via `huggingface_hub`, and only the
+  500M `--route auto` client router lazy-imports torch/transformers from the image's matching
+  `dist-packages` (import + `AutoConfig` verified on CPU; GPU router path not smoke-tested).
+  Smoke-tested header-only on `a10g-small` on the Docker Hub image (`cr.hf.co/vllm/vllm:v0.35.0` is
+  not published yet):
+  - `granite-docling-v2-saturate.py` on `uv-scripts/ocr-demo` (`--max-samples 3`): 3/3 ok, 0 error/parse
+    errors, `finish_reason=stop`, 2,091 completion tokens in 10.26 s (1,792 tok/s incl. prompt, 204 gen
+    tok/s with 3 pages in flight); MTP 84.6% draft acceptance, 3.54 mean acceptance length; `init engine`
+    76.1 s (22.5 s compile); uv env install 4.1 s + 5.7 s bytecode; 2.3–3.3 KB markdown + 3.6–5.0 KB
+    DocLang per page; private output repo + card verified, then deleted.
+  - `granite-docling-v2-bucket.py` on `hf://buckets/davanstrien/britannica-wave1-pilot-20261217/concept_poc/images`
+    (`--include flight_11th_1911_0*.jpg --max-samples 3 --verbose`, output to a private bucket prefix):
+    3/3 pages, 0 errors, 0 parse warnings, 30.0 s inference (195 s incl. boot), 234 out_tok/s; three
+    non-empty `.md` files (7.8–11.2 KB) with real text continuous across the page scans.
+
 - **2026-12-16** — moved `tesseract-ocr.py` (`core`, `active`) onto public runtime image
   `cr.hf.co/uv-scripts/tesseract:5-bookworm` (`images/tesseract/`, `121.8 MB`, digest
   `sha256:b0b18b7452e66fded3168d6a77afe9f1a7873f5cf59beefe83e7c8fab198a3cc`, built via
