@@ -6,6 +6,8 @@
 #     "torch>=2.5",
 #     "torchvision",
 #     "falcon-perception[ocr]",
+#     # falcon-perception calls Tokenizer.token_to_id, removed in tokenizers 1.0.0
+#     "tokenizers<1",
 # ]
 #
 # [tool.hf-jobs]
@@ -121,7 +123,7 @@ def prepare_images(
                     zoom = pdf_dpi / 72.0
                     mat = fitz.Matrix(zoom, zoom)
                     pix = page.get_pixmap(matrix=mat)
-                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     md_path = pdf_output_dir / f"page_{page_num + 1:03d}.md"
                     items.append((img, md_path))
                 doc.close()
@@ -255,7 +257,7 @@ def main():
         logger.info(f"Batch {batch_num}/{total_batches} ({processed}/{total} done)")
 
         try:
-            batch_images = [img for img, _ in batch]
+            batch_images: list[Image.Image | str] = [img for img, _ in batch]
             texts = engine.generate_plain(images=batch_images, use_tqdm=False)
 
             for (_, md_path), text in zip(batch, texts):
