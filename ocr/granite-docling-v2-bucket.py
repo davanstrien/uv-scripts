@@ -11,7 +11,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.35.0"
+# image = "cr.hf.co/uv-scripts/vllm:v0.35.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -60,16 +60,17 @@ Examples:
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-bucket.py \\
       /input /output --formats md json
 
-  # Local GPU:
-  uv run granite-docling-v2-bucket.py ./scans ./output --formats md json
+  # Local GPU (vLLM comes from the image on Jobs, so pass it with --with locally):
+  uv run --with vllm==0.35.0 granite-docling-v2-bucket.py ./scans ./output --formats md json
 
 Model: ibm-granite/granite-docling-v2-2b (2.5B; 2.7B with MTP heads; Apache-2.0).
 Upstream defaults kept from the model card: 144 DPI PDF rendering with `pypdfium2`,
 `<doclang>` prompt, greedy decoding (`temperature=0.0`), `max_tokens=16384`,
 `skip_special_tokens=False`, `--model-impl transformers`, and 3-token MTP speculative
-decoding (`--no-mtp` disables it). Runs on the `vllm/vllm-openai:v0.35.0` image (stable
-vLLM 0.35.0 ships Granite Docling V2 + MTP); the script's uv env only installs
-`saturate`, `docling-core` and the page-rendering/IO packages.
+decoding (`--no-mtp` disables it). Runs on the `cr.hf.co/uv-scripts/vllm:v0.35.0` image (a
+preserved-digest mirror of `vllm/vllm-openai:v0.35.0`; stable vLLM 0.35.0 ships Granite
+Docling V2 + MTP); the script's uv env only installs `saturate`, `docling-core` and the
+page-rendering/IO packages.
 
 The SERVING dict below is the per-model tuning prior. Agents can `ast.literal_eval` it
 without running the script; the script itself consumes it.
@@ -104,6 +105,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("granite-docling-v2-bucket")
+
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which hosts
+# without a matching nvcc lack (engine init then crashes). On the engine image it is a harmless
+# no-op. Must be set before saturate spawns `vllm serve`.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 DEFAULT_MODEL = "ibm-granite/granite-docling-v2-2b"
 VALID_TASKS = ("ocr", "table", "formula", "picture", "code", "layout", "detailed")
@@ -155,6 +161,10 @@ class RenderedPage:
 
 def check_cuda_availability() -> None:
     """Exit clearly when no CUDA GPU is visible (torch lives in the engine image, not this uv env)."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None and visible.strip() in ("", "-1"):
+        logger.error("CUDA is disabled via CUDA_VISIBLE_DEVICES=%r. This script requires a GPU.", visible)
+        sys.exit(1)
     nvidia_smi = shutil.which("nvidia-smi")
     result = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True, check=False) if nvidia_smi else None
     if result is None or result.returncode != 0 or not result.stdout.strip():

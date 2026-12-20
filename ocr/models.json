@@ -714,11 +714,11 @@
     "model_id": "ibm-granite/granite-docling-v2-2b",
     "params": "2.5B (2.7B with MTP heads)",
     "backend": "saturate (in-job vllm serve + saturate pump)",
-    "image": "vllm/vllm-openai:v0.35.0",
+    "image": "cr.hf.co/uv-scripts/vllm:v0.35.0",
     "task": "ocr | selective tasks (ocr, table, formula, picture, code, layout, detailed)",
     "output": "markdown (via docling-core) + raw DocLang XML with 512x512 boxes; --save-json adds DoclingDocument JSON",
     "license": "apache-2.0",
-    "notes": "Succeeds SmolDocling-256M and Granite-Docling-258M. Card reports 96.5% pooled content 1-NED across 9 benchmarks (16,205 pages, scored against DocLang-converted ground truth). Uses built-in 3-token MTP speculative decoding (--model-impl transformers, --speculative-config mtp). Runs on the vllm/vllm-openai:v0.35.0 image (stable vLLM 0.35.0 ships Granite Docling V2 + MTP); the uv env installs only saturate[hf], docling-core and pillow. Default model is 2B; the 500M sibling's client-side density router is opt-in via --model ibm-granite/granite-docling-v2-500m --route auto (lazily imports torch/transformers from the image's matching dist-packages).",
+    "notes": "Succeeds SmolDocling-256M and Granite-Docling-258M. Card reports 96.5% pooled content 1-NED across 9 benchmarks (16,205 pages, scored against DocLang-converted ground truth). Uses built-in 3-token MTP speculative decoding (--model-impl transformers, --speculative-config mtp). Runs on the cr.hf.co/uv-scripts/vllm:v0.35.0 image (preserved-digest mirror of vllm/vllm-openai:v0.35.0; stable vLLM 0.35.0 ships Granite Docling V2 + MTP); the uv env installs only saturate[hf], docling-core and pillow. Default model is 2B; the 500M sibling's client-side density router is opt-in via --model ibm-granite/granite-docling-v2-500m --route auto (lazily imports torch/transformers from the image's matching dist-packages).",
     "languages": {
       "evidence": "named-list",
       "count": 12,
@@ -740,7 +740,7 @@
     },
     "support": "core",
     "jobs": {
-      "image": "vllm/vllm-openai:v0.35.0",
+      "image": "cr.hf.co/uv-scripts/vllm:v0.35.0",
       "flavor": "a10g-small",
       "timeout": "4h",
       "secrets": [
@@ -752,11 +752,11 @@
     "model_id": "ibm-granite/granite-docling-v2-2b",
     "params": "2.5B (2.7B with MTP heads)",
     "backend": "saturate.Engine (in-job vllm serve) + async page queue",
-    "image": "vllm/vllm-openai:v0.35.0",
+    "image": "cr.hf.co/uv-scripts/vllm:v0.35.0",
     "task": "ocr | selective tasks (ocr, table, formula, picture, code, layout, detailed)",
     "output": "one .md per image/PDF page in an output bucket or dir; --formats adds .json (DoclingDocument), .html, .doclang sidecars",
     "license": "apache-2.0",
-    "notes": "Bucket/PDF sibling of granite-docling-v2-saturate.py: reads hf://buckets/... URLs via bucketbag v0.3.1 (no mount) or directories, renders PDFs with pypdfium2 at 144 DPI in parallel, and streams pages concurrently into vllm serve (with MTP speculative decoding). Resume-by-skip with per-PDF, per-format .complete.<fmt> markers. Runs on the vllm/vllm-openai:v0.35.0 image (stable vLLM 0.35.0 ships Granite Docling V2 + MTP).",
+    "notes": "Bucket/PDF sibling of granite-docling-v2-saturate.py: reads hf://buckets/... URLs via bucketbag v0.3.1 (no mount) or directories, renders PDFs with pypdfium2 at 144 DPI in parallel, and streams pages concurrently into vllm serve (with MTP speculative decoding). Resume-by-skip with per-PDF, per-format .complete.<fmt> markers. Runs on the cr.hf.co/uv-scripts/vllm:v0.35.0 image (preserved-digest mirror of vllm/vllm-openai:v0.35.0; stable vLLM 0.35.0 ships Granite Docling V2 + MTP).",
     "languages": {
       "evidence": "named-list",
       "count": 12,
@@ -778,7 +778,7 @@
     },
     "support": "core",
     "jobs": {
-      "image": "vllm/vllm-openai:v0.35.0",
+      "image": "cr.hf.co/uv-scripts/vllm:v0.35.0",
       "flavor": "a10g-small",
       "timeout": "4h",
       "secrets": [

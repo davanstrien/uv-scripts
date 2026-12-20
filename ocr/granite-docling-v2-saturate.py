@@ -7,7 +7,7 @@
 # ]
 #
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.35.0"
+# image = "cr.hf.co/uv-scripts/vllm:v0.35.0"
 # flavor = "a10g-small"
 # timeout = "4h"
 # secrets = ["HF_TOKEN"]
@@ -24,10 +24,10 @@ The script starts `vllm serve` in the Job (with built-in 3-token MTP speculative
 and the `saturate` library drives it: adaptive concurrency, resumable parquet output and
 durable error rows.
 
-Run on HF Jobs. Its [tool.hf-jobs] header declares the `vllm/vllm-openai:v0.35.0` image
-(which provides `vllm serve`; Granite Docling V2 and MTP shipped in stable vLLM 0.35.0),
-the GPU flavor, timeout and HF_TOKEN secret (`hf` CLI 1.32+). Flags on the command line
-override the header:
+Run on HF Jobs. Its [tool.hf-jobs] header declares the `cr.hf.co/uv-scripts/vllm:v0.35.0` image
+(a preserved-digest mirror of `vllm/vllm-openai:v0.35.0`; provides `vllm serve`; Granite Docling
+V2 and MTP shipped in stable vLLM 0.35.0), the GPU flavor, timeout and HF_TOKEN secret
+(`hf` CLI 1.32+). Flags on the command line override the header:
 
   hf jobs uv run --detach \\
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-saturate.py \\
@@ -82,8 +82,9 @@ Upstream settings kept (from ibm-granite/granite-docling-v2-2b model card):
   (required: DocLang tags and location coordinates are special tokens).
 - Prompts: `<doclang>` by default, or `<doclang> [<t1>, <t2>]` built strictly with card
   punctuation from `--tasks`.
-- Engine image: `vllm/vllm-openai:v0.35.0` provides `vllm serve` (vLLM 0.35.0 ships Granite
-  Docling V2 + MTP); the script's own uv env only installs `saturate[hf]`, `docling-core`
+- Engine image: `cr.hf.co/uv-scripts/vllm:v0.35.0` (preserved-digest mirror of
+  `vllm/vllm-openai:v0.35.0`) provides `vllm serve` (vLLM 0.35.0 ships Granite Docling V2 + MTP);
+  the script's own uv env only installs `saturate[hf]`, `docling-core`
   and `pillow`. The 500M sibling's client-side density router (`--route auto`) lazily imports
   `torch`/`transformers` from the image's matching Python dist-packages.
 
@@ -104,6 +105,11 @@ import shlex
 import sys
 import threading
 from typing import Any
+
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which hosts
+# without a matching nvcc lack (engine init then crashes). On the engine image it is a harmless
+# no-op. Must be set before saturate spawns `vllm serve`.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/granite-docling-v2-saturate.py"
 DEFAULT_MODEL = "ibm-granite/granite-docling-v2-2b"
@@ -146,6 +152,10 @@ def check_cuda_availability() -> None:
     import shutil
     import subprocess
 
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None and visible.strip() in ("", "-1"):
+        print(f"CUDA is disabled via CUDA_VISIBLE_DEVICES={visible!r}. This script requires a GPU.", file=sys.stderr)
+        sys.exit(1)
     nvidia_smi = shutil.which("nvidia-smi")
     result = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True, check=False) if nvidia_smi else None
     if result is None or result.returncode != 0 or not result.stdout.strip():
