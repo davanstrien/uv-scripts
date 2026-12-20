@@ -33,8 +33,8 @@ Tiered: 11 of 66 recipes with a header.
 | `ocr/falcon-ocr-bucket.py` | — | default | latest | 2026-11-18 | [pass](https://huggingface.co/jobs/davanstrien/6afdde09e41aae15936ca9a1) |
 | `ocr/glm-ocr-bucket.py` | — | `vllm/vllm-openai:v0.29.0` | latest | never |  |
 | `ocr/glm-ocr.py` | — | `vllm/vllm-openai:v0.30.0` | latest | never |  |
-| `ocr/granite-docling-v2-bucket.py` | — | `vllm/vllm-openai:v0.35.0` | latest | 2026-12-18 | [pass](https://huggingface.co/jobs/davanstrien/6b25428bb24e6835cb5796c8) |
-| `ocr/granite-docling-v2-saturate.py` | — | `vllm/vllm-openai:v0.35.0` | latest | 2026-12-18 | [pass](https://huggingface.co/jobs/davanstrien/6b253fe0b24e6835cb578fa6) |
+| `ocr/granite-docling-v2-bucket.py` | — | `cr.hf.co/uv-scripts/vllm:v0.35.0` | latest | 2026-12-20 | [pass](https://huggingface.co/jobs/davanstrien/6b27fac8b24e6835cb5c5163) |
+| `ocr/granite-docling-v2-saturate.py` | — | `cr.hf.co/uv-scripts/vllm:v0.35.0` | latest | 2026-12-20 | [pass](https://huggingface.co/jobs/davanstrien/6b27f86cb24e6835cb5c4e60) |
 | `ocr/hpd-parsing-saturate.py` | — | `cr.hf.co/uv-scripts/hpd-parsing-vllm:87496aa5-uv0.13.6` | latest | never |  |
 | `ocr/hunyuan-ocr-1.5.py` | — | `vllm/vllm-openai:v0.24.0` | latest | 2026-11-06 | [pass](https://huggingface.co/jobs/davanstrien/6aedd708c78863f9c634607e) |
 | `ocr/jina-ocr-v1.py` | — | default | latest | never |  |
