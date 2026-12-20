@@ -557,7 +557,7 @@ def compute_elo(
     model_names: list[str],
 ) -> tuple[dict, dict, dict, dict, list]:
     """Compute ELO ratings from comparison results."""
-    elo = {model: INITIAL_ELO for model in model_names}
+    elo: dict[str, float] = {model: float(INITIAL_ELO) for model in model_names}
     wins = {model: 0 for model in model_names}
     losses = {model: 0 for model in model_names}
     ties = {model: 0 for model in model_names}

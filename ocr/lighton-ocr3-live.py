@@ -65,6 +65,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 # Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
 # default uv-script image lacks (engine init then crashes). On the vllm/vllm-openai image
@@ -91,7 +92,7 @@ os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 #   rtx-pro-6000 10.0 against 9.15, a10g-large 2.74 against 2.49; outputs within the
 #   run-to-run noise. Small flavors (a10g-small 3 cores, l4x1 8) keep one, to leave CPU
 #   for page preparation.
-SERVING = {
+SERVING: dict[str, Any] = {
     "models": ["lightonai/LightOnOCR-3-0.8B", "lightonai/LightOnOCR-3-4B"],
     "image": "vllm/vllm-openai:v0.30.0",
     "context": 18000,
@@ -512,7 +513,7 @@ class LiveView:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, *args):  # keep the Job log for the OCR run
+            def log_message(self, format: str, *args: Any) -> None:  # keep the Job log for the OCR run
                 pass
 
         class Server(ThreadingHTTPServer):
@@ -686,6 +687,7 @@ def main():
     truncated = []
 
     def stash(row_id, image):
+        assert repair_dir is not None
         path = os.path.join(repair_dir, hashlib.sha1(row_id.encode()).hexdigest() + ".png")
         with open(path, "wb") as handle:
             handle.write(page_png(image, args.longest_edge))
