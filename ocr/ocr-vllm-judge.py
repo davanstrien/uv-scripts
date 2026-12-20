@@ -55,6 +55,7 @@ import gc
 import io
 import json
 import logging
+import os
 import random
 import sys
 from collections import Counter
@@ -67,6 +68,11 @@ from huggingface_hub import HfApi
 from PIL import Image
 from rich.console import Console
 from rich.table import Table
+
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). Greedy OCR doesn't use it; on the
+# vllm/vllm-openai image it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
@@ -551,7 +557,7 @@ def compute_elo(
     model_names: list[str],
 ) -> tuple[dict, dict, dict, dict, list]:
     """Compute ELO ratings from comparison results."""
-    elo = {model: INITIAL_ELO for model in model_names}
+    elo: dict[str, float] = {model: float(INITIAL_ELO) for model in model_names}
     wins = {model: 0 for model in model_names}
     losses = {model: 0 for model in model_names}
     ties = {model: 0 for model in model_names}

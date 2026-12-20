@@ -124,6 +124,11 @@ import tempfile
 from typing import Any
 import warnings
 
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). On the vllm/vllm-openai image
+# it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
+
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-ocr3-saturate.py"
 
 # Serving starting values for LightOnOCR-3 (0.8B and 4B). Per-value provenance:

@@ -160,7 +160,7 @@ def main(
 ) -> None:
     check_cuda_availability()
     if output_format not in FORMATS:
-        logger.error(f"--format must be one of {list(FORMATS)}; got {output_format}")
+        logger.error(f"--output-format must be one of {list(FORMATS)}; got {output_format}")
         sys.exit(1)
 
     HF_TOKEN = hf_token or os.environ.get("HF_TOKEN")
@@ -271,7 +271,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         print("LFM2-1.2B-Extract — structured extraction (JSON/XML/YAML) from text")
         print("\nUsage:")
-        print("  uv run --with vllm==0.29.0 lfm2-extract.py INPUT OUTPUT --schema SCHEMA [--text-column text] [--format json]")
+        print("  uv run --with vllm==0.29.0 lfm2-extract.py INPUT OUTPUT --schema SCHEMA [--text-column text] [--output-format json]")
         print("\nExample:")
         print('  uv run --with vllm==0.29.0 lfm2-extract.py my-docs my-fields \\')
         print('    --text-column markdown \\')
@@ -299,9 +299,10 @@ if __name__ == "__main__":
         help="Replace the output column if it already exists in the input dataset "
         "(default: error out to avoid clobbering an existing column).",
     )
-    parser.add_argument(
-        "--format", dest="output_format", default="json", choices=list(FORMATS),
-        help="Output format (default: json)",
+    parser.add_argument(  # uvj: ignore=UVJ003
+        "--output-format", "--format", dest="output_format", default="json", choices=list(FORMATS),
+        help="Output format (default: json). On HF Jobs use --output-format; --format "
+        "collides with `hf jobs uv run --format` (kept as a legacy alias).",
     )
     parser.add_argument("--split", default="train", help="Dataset split (default: train)")
     parser.add_argument("--max-samples", type=int, help="Limit number of samples")

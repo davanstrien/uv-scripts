@@ -62,6 +62,12 @@ import os
 import re
 import shlex
 import sys
+from typing import Any
+
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). On the vllm/vllm-openai image
+# it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-ocr2-saturate.py"
 
@@ -75,7 +81,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-oc
 # - max_tokens/temperature/top_p: card's sampling example, verbatim.
 # - target_size 1540: card's stated training resolution (200 DPI longest side).
 # Throughput receipt (a10g-small): 0.955 img/s at 1k pages incl. streaming.
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "lightonai/LightOnOCR-2-1B",
     "image": "vllm/vllm-openai:v0.22.1",
     "max_model_len": 8192,

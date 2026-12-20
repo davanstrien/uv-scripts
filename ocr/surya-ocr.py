@@ -88,6 +88,11 @@ from PIL import Image
 from toolz import partition_all
 from tqdm import tqdm
 
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). Greedy OCR doesn't use it; on the
+# vllm/vllm-openai image it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -294,12 +299,17 @@ class OfflineVLLMBackend:
         self._prompt_mapping = None
 
     def start(self):
+        # Reuse Surya's exact request shaping so the offline path matches the server.
+        # Import helpers before loading vLLM so a failed import never leaves self.llm partially initialized.
+        from surya.inference.backends.openai_client import _build_messages
+        from surya.inference.prompts import PROMPT_MAPPING
+        from surya.inference.util import scale_to_fit
         from vllm import LLM
 
         logger.info(
             f"Loading {self.model} into vLLM offline engine (dtype={self.dtype})..."
         )
-        self.llm = LLM(
+        llm = LLM(
             model=self.model,
             dtype=self.dtype,
             max_model_len=self.max_model_len,
@@ -307,14 +317,10 @@ class OfflineVLLMBackend:
             mm_processor_kwargs=MM_PROCESSOR_KWARGS,
             limit_mm_per_prompt={"image": 1},
         )
-        # Reuse Surya's exact request shaping so the offline path matches the server.
-        from surya.inference.backends.openai_client import _build_messages
-        from surya.inference.prompts import PROMPT_MAPPING
-        from surya.inference.util import scale_to_fit
-
         self._build_messages = _build_messages
         self._scale_to_fit = scale_to_fit
         self._prompt_mapping = PROMPT_MAPPING
+        self.llm = llm
         return None
 
     def stop(self) -> None:
@@ -337,6 +343,10 @@ class OfflineVLLMBackend:
 
         if self.llm is None:
             self.start()
+        assert self.llm is not None
+        assert self._prompt_mapping is not None
+        assert self._scale_to_fit is not None
+        assert self._build_messages is not None
         if not batch:
             return []
 
