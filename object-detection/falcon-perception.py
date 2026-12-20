@@ -119,7 +119,7 @@ def guard_mlx_memory(frac=0.55):
     5.4 MP took down a 32 GiB Mac whose MLX default ceiling was 30.4 GiB.
     """
     try:
-        import mlx.core as mx
+        import mlx.core as mx  # ty: ignore[import-not-found]  # macOS Apple Silicon backend only
 
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         mx.set_memory_limit(int(total * frac))
