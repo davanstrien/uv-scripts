@@ -9,8 +9,16 @@
 #     "pyyaml",  # For parsing YAML front matter
 # ]
 #
+# [tool.uv]
+# exclude-newer = "2026-12-20T00:00:00Z"  # frozen: resolve packages as on this date
+#
+# [tool.uv-scripts]
+# maintenance = "frozen"
+# frozen_on = "2026-12-20"
+# superseded_by = "lighton-ocr3.py"
+#
 # [tool.hf-jobs]
-# image = "vllm/vllm-openai:v0.29.0"
+# image = "vllm/vllm-openai@sha256:c2914767605584b6d8f45686b82de173ecc99e781897aa3d0a66dacd72c51ae1"  # v0.29.0
 # python = "/usr/bin/python3"
 # env = { PYTHONPATH = "/usr/local/lib/python3.12/dist-packages" }
 # flavor = "a10g-small"
@@ -42,6 +50,10 @@ needs `hf` CLI 1.32+):
 
 Run on your own GPU (vLLM and torch come from the Jobs image, so add vLLM):
     uv run --with vllm==0.29.0 olmocr2-vllm.py input-dataset output-dataset
+
+Frozen on 2026-12-20 (superseded by lighton-ocr3.py): the image digest, the package
+resolution date and the model revision are pinned, and it gets fixes only when it breaks.
+See MAINTAINING.md in https://github.com/davanstrien/uv-scripts.
 """
 
 import argparse
@@ -70,6 +82,12 @@ from vllm import LLM, SamplingParams
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# olmOCR-2 model and the frozen revisions it was tested with.
+DEFAULT_MODEL = "allenai/olmOCR-2-7B-1025-FP8"
+DEFAULT_MODEL_REVISION = "6d05654f9a6b3e1de067653bd42ec962c48909ec"
+# Image digest from the [tool.hf-jobs] header (vllm/vllm-openai:v0.29.0).
+IMAGE = "vllm/vllm-openai@sha256:c2914767605584b6d8f45686b82de173ecc99e781897aa3d0a66dacd72c51ae1"
 
 # olmOCR no-anchoring prompt (from olmocr/prompts/prompts.py:build_no_anchoring_v4_yaml_prompt)
 OLMOCR_PROMPT = (
@@ -132,13 +150,14 @@ def parse_yaml_frontmatter(text: str) -> tuple[dict, str]:
     Returns:
         (metadata_dict, content_without_frontmatter)
     """
-    # Match YAML front matter between --- markers
-    pattern = r"^---\s*\n(.*?)\n---\s*\n(.*)$"
+    # Match YAML front matter between --- markers. The body is optional: a blank page
+    # can end at the closing --- with no trailing newline after text.strip().
+    pattern = r"^---\s*\n(.*?)\n---(?:\s*\n(.*))?$"
     match = re.match(pattern, text.strip(), re.DOTALL)
 
     if match:
         yaml_str = match.group(1)
-        content = match.group(2)
+        content = match.group(2) or ""
         try:
             metadata = yaml.safe_load(yaml_str)
             return metadata or {}, content
@@ -315,7 +334,8 @@ def main(
     output_column: str = "markdown",
     overwrite: bool = False,
     batch_size: int = 16,
-    model: str = "allenai/olmOCR-2-7B-1025-FP8",
+    model: str = DEFAULT_MODEL,
+    revision: str = None,
     max_model_len: int = 16384,
     max_tokens: int = 8192,
     temperature: float = 0.1,
@@ -340,6 +360,7 @@ def main(
         output_column: Column name for markdown output
         batch_size: Number of images to process at once
         model: HuggingFace model ID for olmOCR
+        revision: Model revision to load (defaults to DEFAULT_MODEL_REVISION for the default model)
         max_model_len: Maximum context length
         max_tokens: Maximum tokens to generate per image
         temperature: Sampling temperature (0.1 default, matches olmOCR)
@@ -390,10 +411,21 @@ def main(
     inference_info_column = "inference_info"
     logger.info(f"Metadata will be written to column: {metadata_column_name}")
 
+    # Pin the default model to the frozen revision; a custom model tracks main unless
+    # --revision is passed.
+    if revision is None and model == DEFAULT_MODEL:
+        revision = DEFAULT_MODEL_REVISION
+
+    logger.info(f"Image: {IMAGE}")
+    logger.info(f"Using model: {model} (revision: {revision})")
+
     # Initialize LLM
     logger.info(f"Initializing vLLM with model: {model}")
     llm = LLM(
         model=model,
+        revision=revision,
+        code_revision=revision,
+        tokenizer_revision=revision,
         max_model_len=max_model_len,
         gpu_memory_utilization=gpu_memory_utilization,
         limit_mm_per_prompt={"image": 1},
@@ -620,8 +652,16 @@ Examples:
     )
     parser.add_argument(
         "--model",
-        default="allenai/olmOCR-2-7B-1025-FP8",
-        help="Model to use (default: allenai/olmOCR-2-7B-1025-FP8)",
+        default=DEFAULT_MODEL,
+        help=f"Model to use (default: {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--revision",
+        default=None,
+        help=(
+            "Model revision to load (default: the frozen revision for the default model, "
+            "otherwise main)"
+        ),
     )
     parser.add_argument(
         "--max-model-len",
@@ -701,6 +741,7 @@ Examples:
         overwrite=args.overwrite,
         batch_size=args.batch_size,
         model=args.model,
+        revision=args.revision,
         max_model_len=args.max_model_len,
         max_tokens=args.max_tokens,
         temperature=args.temperature,
