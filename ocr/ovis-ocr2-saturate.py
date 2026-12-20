@@ -146,7 +146,7 @@ def encode_image(value, max_pixels: int) -> str:
     w, h = img.size
     if w * h > max_pixels:
         scale = math.sqrt(max_pixels / (w * h))
-        img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=95)
     return base64.b64encode(buf.getvalue()).decode()
@@ -287,9 +287,16 @@ def main():
     import pyarrow as pa
     from saturate import Auto, Engine, dataset_rows, pump
 
+    if args.id_column is None:
+        ids = "index"
+    elif args.id_column in ("index", "content"):
+        ids = lambda example: example[args.id_column]  # noqa: E731
+    else:
+        ids = args.id_column
+
     rows = dataset_rows(
         args.input_dataset, config=args.config, split=args.split,
-        columns=[args.image_column], ids=args.id_column or "index", limit=args.limit,
+        columns=[args.image_column], ids=ids, limit=args.limit,
     )
 
     def to_request(row):

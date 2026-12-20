@@ -137,6 +137,8 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         ovis = _load_script("ocr/ovis-ocr2-saturate.py", "ovis_ocr2_sat_test")
         xiaomi = _load_script("ocr/xiaomi-ocr-0-saturate.py", "xiaomi_ocr0_sat_test")
         paddle_sat = _load_script("ocr/paddleocr-vl-1.8-saturate.py", "paddle_sat_test")
+        granite = _load_script("ocr/granite-docling-v2-saturate.py", "granite_sat_test")
+        hpd = _load_script("ocr/hpd-parsing-saturate.py", "hpd_sat_test")
         cohere = _load_script("transcription/cohere-transcribe-2-saturate.py", "cohere_sat_test")
         qwen = _load_script("video/qwen38-caption.py", "qwen38_cap_test")
 
@@ -145,7 +147,7 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
         self.assertEqual(qwen.build_config_tag("p", False, False, qwen.DEFAULT_MAX_MODEL_LEN), legacy)
         self.assertNotEqual(qwen.build_config_tag("p", False, False, 65536), legacy)
 
-        state: dict[str, Any] = {"datasets": {"org/pub": False, "org/gated": "gated"}, "buckets": {}}
+        state: dict[str, Any] = {"datasets": {"org/pub": False, "org/gated": "gated", "org/priv": True}, "buckets": {}}
         created: list[str] = []
 
         class FakeInfo:
@@ -194,16 +196,37 @@ class HeroPrivacyAndConfigTagTests(unittest.TestCase):
             self.assertIn("ds:org/fresh-paddle", created)
             paddle_sat.ensure_private_output("hf://buckets/org/fresh-paddle-bkt/preds")
             self.assertIn("b:org/fresh-paddle-bkt", created)
+            granite.ensure_private_output("hf://datasets/org/fresh-granite/data")
+            self.assertIn("ds:org/fresh-granite", created)
+            granite.ensure_private_output("hf://buckets/org/fresh-granite-bkt/preds")
+            self.assertIn("b:org/fresh-granite-bkt", created)
+            hpd.ensure_private_dataset("org/fresh-hpd")
+            self.assertIn("ds:org/fresh-hpd", created)
+            hpd.ensure_private_dataset("org/priv")
+            self.assertNotIn("ds:org/priv", created)
             with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
                 lighton.ensure_private_dataset("org/gated")
             with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
                 paddle_sat.ensure_private_output("hf://datasets/org/gated/data")
+            with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
+                granite.ensure_private_output("hf://datasets/org/gated/data")
+            with self.assertRaises(fake_mods["huggingface_hub.errors"].GatedRepoError):
+                hpd.ensure_private_dataset("org/gated")
+            self.assertNotIn("ds:org/gated", created)
             with self.assertRaises(SystemExit):
                 ovis.ensure_private_dataset("org/pub")
             with self.assertRaises(SystemExit):
                 xiaomi.ensure_private_dataset("org/pub")
             with self.assertRaises(SystemExit):
+                granite.ensure_private_output("hf://datasets/org/pub/data")
+            with self.assertRaises(SystemExit):
+                hpd.ensure_private_dataset("org/pub")
+            with self.assertRaises(SystemExit):
+                hpd.ensure_private_dataset("not-a-repo")
+            with self.assertRaises(SystemExit):
                 paddle_sat.ensure_private_output("/tmp/local-paddle")
+            with self.assertRaises(SystemExit):
+                granite.ensure_private_output("/tmp/local-granite")
 
             cohere.ensure_private_output("hf://buckets/org/fresh-bucket/out", False)
             self.assertIn("b:org/fresh-bucket", created)

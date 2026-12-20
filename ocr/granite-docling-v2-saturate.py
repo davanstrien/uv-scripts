@@ -305,6 +305,46 @@ def parse_doclang(raw: str, save_json: bool) -> tuple[str, str | None, str | Non
         return raw, None, f"{type(exc).__name__}: {exc}"
 
 
+def hub_target(uri: str) -> tuple[str, str] | None:
+    for prefix, kind in (("hf://datasets/", "dataset"), ("hf://buckets/", "bucket")):
+        if uri.startswith(prefix):
+            parts = [p for p in uri[len(prefix):].split("/") if p]
+            if len(parts) >= 2:
+                return kind, f"{parts[0]}/{parts[1]}"
+    return None
+
+
+def ensure_private_output(output_uri: str) -> None:
+    """Fail closed: create missing Hub dataset/bucket private and refuse existing public targets."""
+    target = hub_target(output_uri)
+    if target is None:
+        sys.exit(
+            f"refusing --private: {output_uri!r} is not a Hub dataset or bucket output; "
+            "local paths have no Hub visibility"
+        )
+    kind, repo = target
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import BucketNotFoundError, GatedRepoError, RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    if kind == "dataset":
+        try:
+            info = api.dataset_info(repo)
+        except GatedRepoError:
+            raise
+        except RepositoryNotFoundError:
+            api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
+            info = api.dataset_info(repo)
+    else:
+        try:
+            info = api.bucket_info(repo)
+        except BucketNotFoundError:
+            api.create_bucket(repo, private=True, exist_ok=True)
+            info = api.bucket_info(repo)
+    if info.private is not True:
+        sys.exit(f"refusing --private: {kind} {repo!r} exists and is not private")
+
+
 def write_card(args: argparse.Namespace) -> None:
     """Push a minimal card: the uv-script / hf_jobs tags and the command that made this dataset."""
     from huggingface_hub import DatasetCard, DatasetCardData
@@ -365,7 +405,8 @@ def main() -> None:
     ap.add_argument("input_dataset", help="Input dataset repo id (rows with an image column)")
     ap.add_argument(
         "output_dataset",
-        help="Output dataset repo id (created private if missing) or fsspec/bucket URI (e.g. hf://buckets/...)",
+        help="Output dataset repo id or fsspec/bucket URI (e.g. hf://buckets/...); "
+             "--private requires a private target (refuses existing public ones)",
     )
     ap.add_argument(
         "--model",
@@ -455,6 +496,11 @@ def main() -> None:
         "--serve-args",
         default="",
         help="Extra flags appended to `vllm serve` (shell-split)",
+    )
+    ap.add_argument(
+        "--private",
+        action="store_true",
+        help="Ensure the output dataset repo or bucket is private (create private if missing; refuse existing public targets)",
     )
     ap.add_argument(
         "--retry-errors",
@@ -633,6 +679,8 @@ def main() -> None:
         args.output_dataset
     )
     output = f"hf://datasets/{args.output_dataset}/data" if is_repo_id else args.output_dataset
+    if args.private:
+        ensure_private_output(output)
     with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
         if use_client_router:
             router_torch = router_state["torch"]
