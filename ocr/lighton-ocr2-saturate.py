@@ -183,9 +183,16 @@ def main():
     from saturate import Auto, Engine, dataset_rows, pump
 
     target_size = 0 if args.no_resize else args.target_size
+    if args.id_column is None:
+        ids = "index"
+    elif args.id_column in ("index", "content"):
+        ids = lambda example: example[args.id_column]  # noqa: E731
+    else:
+        ids = args.id_column
+
     rows = dataset_rows(
         args.input_dataset, config=args.config, split=args.split,
-        columns=[args.image_column], ids=args.id_column or "index", limit=args.limit,
+        columns=[args.image_column], ids=ids, limit=args.limit,
     )
 
     def to_request(row):

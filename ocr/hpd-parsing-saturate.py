@@ -104,6 +104,7 @@ import shutil
 import subprocess
 import sys
 import zlib
+from typing import Any
 
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/hpd-parsing-saturate.py"
 
@@ -122,7 +123,7 @@ SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/hpd-parsin
 #   land a page on a smaller grid. Set --max-pixels only for huge payloads.
 # - image: Paddle's `latest-nvidia-gpu` tag pinned by digest on 2026-11-05
 #   (base_image), plus uv (image; built by images/hpd-parsing/build.sh).
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "PaddlePaddle/HPD-Parsing",
     "revision": "91de80054c23ab4238e3d7073fa2b83c2a7e301e",
     "served_model_name": "HPD-Parsing",
@@ -243,6 +244,7 @@ def clean_formula_tail(s: str) -> str:
     if not s:
         return s
     m = _TAIL_WRAP.match(s)
+    assert m is not None  # every group in _TAIL_WRAP is optional, so it always matches
     core, wrap = m.group('core'), m.group('wrap') or ''
     prev = None
     while prev != core:
@@ -416,6 +418,7 @@ def vendor_vllm() -> str:
             f"HPD-Parsing needs Paddle's vLLM fork (0.17.1+hpdparsing); {found}. "
             f"Run the job on an image that has it:\n\n{RUN_COMMAND}"
         )
+    assert vllm is not None  # vllm is None only when version is empty, handled above
     print(f"vendor vllm {version} at {vllm}", file=sys.stderr)
     return vllm
 
@@ -483,6 +486,28 @@ def write_card(args):
     card.push_to_hub(args.output_dataset)
 
 
+def ensure_private_dataset(repo_id: str) -> None:
+    """Fail closed: create missing output dataset private and refuse existing public ones."""
+    if not re.fullmatch(r"[\w-][\w.-]*/[\w.-]*[\w-]", repo_id):
+        sys.exit(f"refusing --private: {repo_id!r} is not a Hub dataset repo id (org/name)")
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import GatedRepoError, RepositoryNotFoundError
+
+    api = HfApi(token=os.environ.get("HF_TOKEN"))
+    try:
+        info = api.dataset_info(repo_id)
+    except GatedRepoError:
+        raise
+    except RepositoryNotFoundError:
+        api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        info = api.dataset_info(repo_id)
+    if info.private is not True:
+        sys.exit(
+            f"refusing --private: dataset repo {repo_id!r} exists and is public "
+            "(visibility cannot be changed by create_repo/push_to_hub)"
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="HPD-Parsing document parsing via saturate (vendor vLLM fork image only)"
@@ -503,6 +528,8 @@ def main():
     ap.add_argument("--no-fork", action="store_true",
                     help="Send the single-trajectory prompt ('document parsing.') instead of "
                          "hierarchical parallel decoding; for an A/B only")
+    ap.add_argument("--private", action="store_true",
+                    help="Ensure the output dataset repo is private (create private if missing; refuse existing public repos)")
     ap.add_argument("--retry-errors", action="store_true",
                     help="Re-admit rows whose only record is an error row")
     args = ap.parse_args()
@@ -511,6 +538,8 @@ def main():
         ap.error(f"--max-tokens must be between 1 and {SERVING['max_model_len'] - 1}")
 
     vllm = vendor_vllm()  # fail before the dataset is touched if this is the wrong image
+    if args.private:
+        ensure_private_dataset(args.output_dataset)
 
     import pyarrow as pa
     from saturate import Engine, dataset_rows, pump

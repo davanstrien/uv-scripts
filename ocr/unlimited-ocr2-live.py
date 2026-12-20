@@ -82,11 +82,12 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
 
 # The model card's launch settings. The image is the SGLang release whose pins
 # match Baidu's wheel (torch 2.13.0, transformers 5.12.1); move both together. The wheel URL
 # names a model-repo commit: Baidu replaces the wheel on main (dev10 was removed 2026-10-29).
-SERVING = {
+SERVING: dict[str, Any] = {
     "model": "baidu/Unlimited-OCR-2",
     "served_name": "Unlimited-OCR-2",
     "wheel": "https://huggingface.co/baidu/Unlimited-OCR-2/resolve/91da6546d8ed91e02525f59c012a1d243266d7dd/wheel/"
@@ -474,7 +475,7 @@ class LiveView:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, *args):  # keep the Job log for the OCR run
+            def log_message(self, format: str, *args: Any) -> None:  # keep the Job log for the OCR run
                 pass
 
         server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
@@ -646,7 +647,15 @@ def prepare_workers() -> int:
     os.cpu_count() reports the host's cores (190 on a Jobs node), not the quota; that many
     threads starve the loop that sends requests. Jobs sets CPU_CORES to the quota.
     """
-    cores = int(os.environ.get("CPU_CORES") or len(os.sched_getaffinity(0)))
+    try:
+        cores = int(os.environ.get("CPU_CORES", ""))
+    except ValueError:
+        cores = 0
+    if cores <= 0:
+        try:
+            cores = len(cast(Any, os).sched_getaffinity(0))
+        except AttributeError:  # not Linux
+            cores = os.cpu_count() or 1
     return max(4, min(16, cores - 6))  # leave cores for SGLang's tokenizer and scheduler
 
 
