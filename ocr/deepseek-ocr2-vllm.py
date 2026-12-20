@@ -29,6 +29,11 @@ Uses the official vLLM offline pattern: llm.generate() with PIL images
 and NGramPerReqLogitsProcessor to prevent repetition on complex documents.
 See: https://docs.vllm.ai/projects/recipes/en/latest/DeepSeek/DeepSeek-OCR.html
 
+Output is layout-grounded markdown by default: `--prompt-mode document` sends
+`<|grounding|>` and writes raw layout-grounded output containing
+`<|ref|>...<|/ref|><|det|>[[...]]<|/det|>` tags into the output column. Pass
+`--prompt-mode free` for plain markdown/text without grounding tags.
+
 Run on HF Jobs. vLLM and torch come from the vllm/vllm-openai:v0.29.0 image declared
 in the [tool.hf-jobs] header (`hf` CLI 1.32+), which also sets the hardware and the
 HF_TOKEN secret. The tag is pinned: vLLM 0.30 breaks the DeepEncoder Triton kernel
@@ -188,7 +193,7 @@ it offers enhanced document understanding with dynamic resolution up to
 ## Dataset Structure
 
 The dataset contains all original columns plus:
-- `markdown`: The extracted text in markdown format with preserved structure
+- `markdown`: The extracted text in markdown format with preserved structure. With the default `--prompt-mode document`, this is raw layout-grounded output: text spans are tagged `<|ref|>...<|/ref|>` and boxes appear as `<|det|>[[...]]<|/det|>`. Pass `--prompt-mode free` for plain markdown/text without grounding tags.
 - `inference_info`: JSON list tracking all OCR models applied to this dataset
 
 ## Usage
@@ -579,7 +584,12 @@ Examples:
         "--prompt-mode",
         default="document",
         choices=list(PROMPT_MODES.keys()),
-        help="Prompt mode preset (default: document). Use --prompt for custom prompts.",
+        help=(
+            "Prompt mode preset (default: document). `document` uses <|grounding|> and "
+            "writes raw layout-grounded output with <|ref|>...<|/ref|><|det|>[[...]]<|/det|> "
+            "tags into the output column; `free` writes plain markdown/text without "
+            "grounding tags. Use --prompt for custom prompts."
+        ),
     )
     parser.add_argument(
         "--prompt",

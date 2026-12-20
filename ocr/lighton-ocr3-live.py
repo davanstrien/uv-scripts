@@ -66,6 +66,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). On the vllm/vllm-openai image
+# it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
+
 # Serving starting values for LightOnOCR-3 (0.8B and 4B). Per-value provenance:
 # - image: vLLM 0.30.0, the version LightOn's client pins and tests (0.27.1 makes the
 #   models loop, per the LightOnOCR README).

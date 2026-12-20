@@ -402,7 +402,7 @@ def main(
         dataset = dataset.add_column("inference_info", inference_list)
 
     if dry_run:
-        logger.info("--dry-run: skipping push to Hub.")
+        logger.info("--no-push: skipping push to Hub.")
         preview = next((t for t in all_outputs if t and t != OCR_ERROR), "")
         logger.info(f"Sample OCR output (first non-empty, truncated):\n{preview[:500]}")
         logger.info(
@@ -484,7 +484,7 @@ if __name__ == "__main__":
         print("\n1. Basic OCR:")
         print("   uv run ocria-nano.py input-dataset output-dataset")
         print("\n2. Test with a small sample, no push:")
-        print("   uv run ocria-nano.py large-dataset out --max-samples 5 --dry-run")
+        print("   uv run ocria-nano.py large-dataset out --max-samples 5 --no-push")
         print("\n3. Running on HF Jobs (CPU flavor):")
         print("   # header sets flavor + HF_TOKEN secret (hf CLI 1.32+)")
         print("   hf jobs uv run \\")
@@ -499,7 +499,7 @@ if __name__ == "__main__":
         epilog="""
 Examples:
   uv run ocria-nano.py my-docs analyzed-docs
-  uv run ocria-nano.py large-dataset test --max-samples 50 --shuffle --dry-run
+  uv run ocria-nano.py large-dataset test --max-samples 50 --shuffle --no-push
         """,
     )
 
@@ -557,10 +557,10 @@ Examples:
         help="Replace the output column if it already exists in the input dataset "
         "(default: error out to avoid clobbering an existing column).",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Run OCR but do NOT push to the Hub (local smoke testing).",
+    parser.add_argument(  # uvj: ignore=UVJ003
+        "--no-push", "--dry-run", dest="dry_run", action="store_true",
+        help="Run OCR but do NOT push to the Hub (local smoke testing). On HF Jobs use "
+        "--no-push; --dry-run collides with `hf jobs uv run --dry-run` (pass it after `--`).",
     )
     parser.add_argument(
         "--verbose",

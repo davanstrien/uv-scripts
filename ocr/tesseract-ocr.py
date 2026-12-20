@@ -187,11 +187,29 @@ def ensure_output_columns_free(dataset, columns, overwrite=False):
     sys.exit(1)
 
 
-def to_pil(image: Union[Image.Image, Dict[str, Any], str]) -> Image.Image:
-    """Coerce a datasets image cell to an RGB PIL image.
+def extract_dpi(pil_img: Image.Image) -> int | None:
+    """Return a valid integer DPI from PIL metadata if present (for Tesseract's --dpi)."""
+    raw = pil_img.info.get("dpi")
+    if isinstance(raw, (tuple, list)) and raw:
+        val = raw[0]
+    elif isinstance(raw, (int, float)):
+        val = raw
+    else:
+        return None
+    try:
+        dpi = int(round(float(val)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return dpi if 70 <= dpi <= 2400 else None
+
+
+def to_pil(image: Union[Image.Image, Dict[str, Any], str]) -> tuple[Image.Image, int | None]:
+    """Coerce a datasets image cell to a detached RGB PIL image and optional source DPI.
 
     Handles the three shapes a HF image column yields: a decoded PIL image, a
-    `{"bytes": ...}` dict, or a file path string.
+    `{"bytes": ...}` dict, or a file path string. Always returns a fresh RGB image
+    so pytesseract cannot mutate caller-owned images or choke on formats like AVIF,
+    while capturing embedded DPI before convert("RGB") drops it.
     """
     if isinstance(image, Image.Image):
         pil_img = image
@@ -201,7 +219,8 @@ def to_pil(image: Union[Image.Image, Dict[str, Any], str]) -> Image.Image:
         pil_img = Image.open(image)
     else:
         raise ValueError(f"Unsupported image type: {type(image)}")
-    return pil_img.convert("RGB")
+    dpi = extract_dpi(pil_img)
+    return pil_img.convert("RGB"), dpi
 
 
 def ocr_image(
@@ -213,8 +232,15 @@ def ocr_image(
     import pytesseract
 
     try:
-        pil_img = to_pil(image)
-        return pytesseract.image_to_string(pil_img, lang=lang, config=config).strip()
+        pil_img, dpi = to_pil(image)
+        effective_config = (
+            f"{config} --dpi {dpi}".strip()
+            if dpi is not None and "--dpi" not in config
+            else config
+        )
+        return pytesseract.image_to_string(
+            pil_img, lang=lang, config=effective_config
+        ).strip()
     except Exception as e:  # noqa: BLE001 — one bad page shouldn't sink the run
         logger.error(f"Error OCR'ing image: {e}")
         return OCR_ERROR
@@ -452,7 +478,7 @@ def main(
         dataset = dataset.add_column("inference_info", inference_list)
 
     if dry_run:
-        logger.info("--dry-run: skipping push to Hub.")
+        logger.info("--no-push: skipping push to Hub.")
         preview = next((t for t in all_outputs if t and t != OCR_ERROR), "")
         logger.info(f"Sample OCR output (first non-empty, truncated):\n{preview[:500]}")
         logger.info(
@@ -542,7 +568,7 @@ if __name__ == "__main__":
         print("\n2. Another language (common European packs are preinstalled; others use apt):")
         print("   uv run tesseract-ocr.py docs results --lang fra")
         print("\n3. Test with a small sample, no push:")
-        print("   uv run tesseract-ocr.py large-dataset out --max-samples 5 --dry-run")
+        print("   uv run tesseract-ocr.py large-dataset out --max-samples 5 --no-push")
         print("\n4. Running on HF Jobs (CPU flavor):")
         print("   # header sets image + flavor + HF_TOKEN secret (hf CLI 1.32+)")
         print("   hf jobs uv run \\")
@@ -560,7 +586,7 @@ if __name__ == "__main__":
 Examples:
   uv run tesseract-ocr.py my-docs analyzed-docs
   uv run tesseract-ocr.py docs results --lang eng+fra --psm 4
-  uv run tesseract-ocr.py large-dataset test --max-samples 50 --shuffle --dry-run
+  uv run tesseract-ocr.py large-dataset test --max-samples 50 --shuffle --no-push
 
 Page segmentation modes (--psm), common ones:
   3  Fully automatic page segmentation, no OSD (default; good for full pages)
@@ -642,10 +668,10 @@ Page segmentation modes (--psm), common ones:
         help="Replace the output column if it already exists in the input dataset "
         "(default: error out to avoid clobbering an existing column).",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Run OCR but do NOT push to the Hub (local smoke testing).",
+    parser.add_argument(  # uvj: ignore=UVJ003
+        "--no-push", "--dry-run", dest="dry_run", action="store_true",
+        help="Run OCR but do NOT push to the Hub (local smoke testing). On HF Jobs use "
+        "--no-push; --dry-run collides with `hf jobs uv run --dry-run` (pass it after `--`).",
     )
     parser.add_argument(
         "--verbose",

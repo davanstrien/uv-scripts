@@ -89,6 +89,11 @@ import warnings
 SCRIPT_URL = "https://huggingface.co/datasets/uv-scripts/ocr/raw/main/xiaomi-ocr-0-saturate.py"
 from dataclasses import dataclass
 
+# Disable vLLM's FlashInfer sampler: it JIT-compiles a CUDA kernel needing nvcc, which the
+# default uv-script image lacks (engine init then crashes). Greedy OCR doesn't use it; on the
+# vllm/vllm-openai image it's a harmless no-op.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
+
 # Serving starting values for xiaomi-research/Xiaomi-OCR-0. Per-value provenance:
 # - context 16384: the repo README's `vllm serve --max-model-len` and SGLang
 #   `--context-length` value, verbatim.
