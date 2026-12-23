@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.7",
+#     "saturate[hf]==0.5.0",
 #     "soundfile",
 # ]
 #
@@ -28,10 +28,11 @@ over the vLLM recipe:
   two windows' worth, so lower it for large WAV inputs.
 - **Crash-safe, resumable output**: results stream to the output as parquet
   parts; re-running the same command skips files already done (by path).
-- **Retries, then durable error rows**: a file that meets a 5xx, a 429 or a
-  dropped connection is sent again (saturate 0.3.1 retries a multipart upload held
-  in memory); one that still fails, or that the server rejects, is recorded as
-  `{id, error}`, and `--retry-errors` re-admits only those on a later run.
+- **Retries, then durable error sidecars**: a file that meets a 5xx, a 429 or a
+  dropped connection is sent again (multipart uploads held in memory are
+  replayable); one that still fails, or that the server rejects, is recorded in
+  `__saturate/errors/*.jsonl` (inspect with `saturate.read_errors`), and
+  `--retry-errors` re-admits only those on a later run.
 - **No NeMo install**: SGLang-Omni is preinstalled in the container image
   (`cr.hf.co/uv-scripts/sglang-omni:61a23967`, Dockerfile in
   `images/sglang-omni/`).
@@ -50,10 +51,10 @@ Run on HF Jobs. The script starts `sgl-omni serve` from the image's prebuilt ven
       https://huggingface.co/datasets/uv-scripts/transcription/raw/main/nemotron-transcribe-saturate.py \\
       "hf://buckets/user/audio-files/**/*.mp3" user/transcripts
 
-The output repo holds `data/part-*.parquet` with rows
-`{id, text, finish_reason, duration_s, model, prompt, error}`, where `id` is the
-input path relative to the glob's folder. Read it with
-`datasets.load_dataset(<output>, data_dir="data")`. A row with
+The output repo holds `data/part-*.parquet` with clean success rows
+`{id, text, finish_reason, duration_s, model, prompt}`, where `id` is the
+input path (any failures live in `__saturate/errors/*.jsonl`). Read it directly
+with `datasets.load_dataset(<output>, data_dir="data")`. A row with
 `finish_reason == "length"` hit the token budget: SGLang-Omni's cookbook warns that
 long recordings can repeat sentences until it runs out. The model card's
 generation-loop guardrail is applied to every transcript.
@@ -317,12 +318,11 @@ def main():
     if args.private:
         ensure_private_output(args.output, is_repo_id)
 
-    import pyarrow as pa
     from saturate import (
         Engine,
         Fixed,
+        ParquetSink,
         bucket_rows,
-        existing_ids,
         make_multipart_request,
         pump,
     )
@@ -330,16 +330,20 @@ def main():
     output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
     prompt = args.prompt or PROMPTS[args.style]
 
-    # Resume by path before any bytes are read: a re-run pays listing only.
-    skip = existing_ids(output, retry_errors=args.retry_errors)
-    rows = bucket_rows(args.input, skip=skip, limit=args.max_files)
+    # pump() pushes the resume skip-set down into bucket_rows before downloading audio bytes.
+    rows = bucket_rows(args.input, limit=args.max_files)
     total_audio = [0.0]
-    # Declared, so a part holding only error rows has the same columns as the rest.
-    schema = pa.schema([
-        ("id", pa.string()), ("error", pa.string()), ("text", pa.string()),
-        ("finish_reason", pa.string()), ("duration_s", pa.float64()),
-        ("model", pa.string()), ("prompt", pa.string()),
-    ])  # fmt: skip
+    sink = ParquetSink(
+        output,
+        schema={
+            "text": str,
+            "finish_reason": str,
+            "duration_s": float,
+            "model": str,
+            "prompt": str,
+        },
+        flush_every=4,
+    )
 
     def to_request(row):
         path = row["path"]
@@ -364,10 +368,9 @@ def main():
     def run(endpoint, headers=None):
         start = time.time()
         # One request is a whole recording (up to an hour of decode): flush often.
-        stats = pump(rows, to_request, parse, endpoint, output,
-                     window=Fixed(args.concurrency), flush_every=4,
-                     read_timeout=3600, headers=headers, retry_errors=args.retry_errors,
-                     schema=schema)  # fmt: skip
+        stats = pump(rows, to_request, parse, endpoint, sink,
+                     window=Fixed(args.concurrency),
+                     read_timeout=3600, headers=headers, retry_errors=args.retry_errors)  # fmt: skip
         elapsed = time.time() - start
         rtfx = f", {total_audio[0] / elapsed:.1f}x realtime" if total_audio[0] else ""
         print(f"{output}: {stats.rows_processed} ok, {stats.rows_failed} error rows, "

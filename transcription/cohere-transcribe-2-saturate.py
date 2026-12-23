@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.7",
+#     "saturate[hf]==0.5.0",
 # ]
 #
 # [tool.hf-jobs]
@@ -25,12 +25,12 @@ What this buys over the transformers recipe:
   - Continuous batching across many recordings at once (server-side long-audio
     chunking up to ~1 hour per file).
   - Crash-safe, resumable Parquet output: re-running skips files already done
-    (by relative path), and failed files are recorded as `{id, error}` rows
-    re-admittable with `--retry-errors`. Successful retries append a new row
-    alongside the prior error row in Parquet, so filter `error is None` (or
-    deduplicate by `id`) when reading. Keep `--timestamps` and `--root`
-    consistent across runs into the same output so Parquet schemas and row IDs
-    stay uniform.
+    (by relative path), `data/part-*.parquet` holds clean successes only, and
+    failed files are recorded in `__saturate/errors/*.jsonl` (inspect with
+    `saturate.read_errors`, re-admit with `--retry-errors`). Successful retries
+    heal prior errors cleanly. Keep `--timestamps` and `--root` consistent
+    across runs into the same output so Parquet schemas and row IDs stay
+    uniform.
   - Optional 80 ms word-level timestamps (`--timestamps`) written directly as a
     nested `words` column in the Parquet output.
   - Supports both `CohereLabs/cohere-transcribe-2.0-vllm` (2B, default) and
@@ -54,11 +54,12 @@ needs `hf` CLI 1.32+):
       "hf://buckets/uv-scripts/transcription-demo/**/*.mp3" your-username/cohere-transcripts
 
 The output dataset holds `data/part-*.parquet` with rows
-`{id, error, text, language, transcript_mode, duration_s, model}` (plus `words`
-when `--timestamps` is set), where `id` is the file path relative to the input
-glob's folder (or `--root`; pass the same `--root` across runs if you widen a
-glob or merge multiple folders into one output). Read it with
-`datasets.load_dataset(output, data_dir="data")`.
+`{id, text, language, transcript_mode, duration_s, model}` (plus `words` when
+`--timestamps` is set), where `id` is the file path relative to the input glob's
+folder (or `--root`; pass the same `--root` across runs if you widen a glob or
+merge multiple folders into one output). Read it directly with
+`datasets.load_dataset(output, data_dir="data")` (any failures live in
+`__saturate/errors/*.jsonl`).
 
 With `--endpoint https://<job_id>--8000.hf.jobs/v1` the script uses an existing
 vLLM server instead of starting one (detects its served model name and checkpoint
@@ -76,7 +77,6 @@ script so agents can `ast.literal_eval` it without drift.
 
 import argparse
 import contextlib
-import itertools
 import json
 import os
 import re
@@ -503,10 +503,10 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
     else:
         check_local_serving_prereqs()
 
-    import pyarrow as pa
     from saturate import (
         Engine,
         Fixed,
+        ParquetSink,
         bucket_rows,
         existing_ids,
         make_multipart_request,
@@ -516,46 +516,47 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
     output = f"hf://datasets/{args.output}/data" if is_repo_id else args.output
     glob_root = args.root if args.root is not None else derive_glob_root(args.input)
 
+    # Check whether any unskipped files remain on this shard before booting vLLM.
     skip = existing_ids(output, retry_errors=args.retry_errors)
-    rows_iter = bucket_rows(
+    remaining_check = bucket_rows(
         args.input,
         root=glob_root,
         skip=skip,
         limit=args.max_files,
-        prefetch=args.prefetch,
+        read=False,
         shard=shard if shard != (0, 1) else None,
     )
-    first_item = next(rows_iter, None)
-    if first_item is None:
+    if next(iter(remaining_check), None) is None:
         print(f"Nothing to do — 0 remaining files matched {args.input!r} (skipped {len(skip)}).", file=sys.stderr)
         return
-    rows = itertools.chain([first_item], rows_iter)
 
-    fields = [
-        ("id", pa.string()),
-        ("error", pa.string()),
-        ("text", pa.string()),
-        ("language", pa.string()),
-        ("transcript_mode", pa.string()),
-        ("duration_s", pa.float64()),
-        ("model", pa.string()),
-    ]
+    rows = bucket_rows(
+        args.input,
+        root=glob_root,
+        limit=args.max_files,
+        prefetch=args.prefetch,
+    )
+
+    schema: dict[str, Any] = {
+        "text": str,
+        "language": str,
+        "transcript_mode": str,
+        "duration_s": float,
+        "model": str,
+    }
     if args.timestamps:
-        fields.append(
-            (
-                "words",
-                pa.list_(
-                    pa.struct(
-                        [
-                            ("word", pa.string()),
-                            ("start", pa.float64()),
-                            ("end", pa.float64()),
-                        ]
-                    )
-                ),
+        import pyarrow as pa
+
+        schema["words"] = pa.list_(
+            pa.struct(
+                [
+                    ("word", pa.string()),
+                    ("start", pa.float64()),
+                    ("end", pa.float64()),
+                ]
             )
         )
-    schema = pa.schema(fields)
+    sink = ParquetSink(output, schema=schema, flush_every=8)
 
     total_audio = [0.0]
 
@@ -625,14 +626,12 @@ Examples (HF Jobs — image, flavor and secrets come from [tool.hf-jobs]):
             to_request,
             parse,
             endpoint,
-            output,
+            sink,
             window=Fixed(args.concurrency),
             shard=shard,
-            flush_every=8,
             read_timeout=1800,
             headers=headers,
             retry_errors=args.retry_errors,
-            schema=schema,
         )
         elapsed = time.time() - start
         rtfx = f", {total_audio[0] / elapsed:.1f}x realtime" if total_audio[0] and elapsed > 0 else ""
