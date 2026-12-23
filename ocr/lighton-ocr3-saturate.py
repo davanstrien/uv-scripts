@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.7",
+#     "saturate[hf]==0.5.0",
 #     "pillow>=10",
 #     # LightOn's official client, pinned to a commit (not on PyPI). Used for its page
 #     # resize, grounding parser and dollar-delimiter repair so outputs match upstream.
@@ -37,14 +37,14 @@ Smoke test first with --max-samples 10. Layout blocks with labels and boxes:
       https://huggingface.co/datasets/uv-scripts/ocr/raw/main/lighton-ocr3-saturate.py \\
       <input-dataset> <output-dataset> --mode grounding
 
-Output: the output repo holds `data/part-*.parquet` with rows
-`{id, markdown, raw, finish_reason, layout_blocks, model, prompt_tokens, completion_tokens,
-error}` keyed by the input row id (`--id-column`, or `<repo>:<config>:<split>:<000000000>`
-by default). Read it with `saturate.read_output`, which keeps one row per id (a success
-over an earlier error). `datasets.load_dataset(<output>, data_dir="data")` returns every
-record, so after a --retry-errors run it also holds the old error rows: drop rows with an
-`error` before you join back to the input on id. Re-running the same command skips
-finished rows; --retry-errors re-admits failed ones.
+Output: the output repo holds `data/part-*.parquet` with clean success rows
+`{id, markdown, raw, finish_reason, layout_blocks, model, prompt_tokens, completion_tokens}`
+keyed by the input row id (`--id-column`, or `<repo>:<config>:<split>:<000000000>` by
+default); any failures live in `__saturate/errors/*.jsonl` (inspect with
+`saturate.read_errors`). Read it directly with
+`datasets.load_dataset(<output>, data_dir="data")` or `saturate.read_output` (which keeps
+one success per id). Re-running the same command skips finished rows; --retry-errors
+re-admits failed ones and heals prior errors cleanly.
 
 `finish_reason` = "length" marks a page that hit --max-tokens (long tables, or the model
 repeating a line). --repair-max-tokens N sends those pages once more, at the end of the
@@ -219,24 +219,20 @@ def saved_truncations(output_dataset: str) -> set:
     """Ids whose saved result in data/ stopped at max_tokens and that have no saved repair.
 
     A restarted run skips rows already in data/, so without this the pages truncated
-    before the restart would never reach the repair pass. Reads only three columns.
+    before the restart would never reach the repair pass. Reads only two columns.
     """
-    import fsspec
-    import pyarrow.parquet as pq
+    from saturate import existing_ids, parquet_rows
 
-    def records(subdir, columns):
-        fs, root = fsspec.core.url_to_fs(f"hf://datasets/{output_dataset}/{subdir}")
-        if not fs.exists(root):
-            return
-        for path in fs.glob(f"{root}/part-*.parquet"):
-            with fs.open(path, "rb") as handle:
-                yield from pq.read_table(handle, columns=columns).to_pylist()
-
-    finish = {}
-    for record in records("data", ["id", "error", "finish_reason"]):
-        if record["error"] is None:
-            finish[record["id"]] = record["finish_reason"]
-    repaired = {r["id"] for r in records("repair", ["id", "error"]) if r["error"] is None}
+    try:
+        rows = parquet_rows(
+            f"hf://datasets/{output_dataset}/data",
+            columns=["finish_reason"],
+            ids=("column", "id"),
+        )
+    except FileNotFoundError:
+        return set()
+    finish = {row_id: row["finish_reason"] for row_id, row in rows}
+    repaired = existing_ids(f"hf://datasets/{output_dataset}/repair", retry_errors=True)
     return {row_id for row_id, reason in finish.items() if reason == "length" and row_id not in repaired}
 
 
@@ -443,31 +439,24 @@ def main():
     if args.private:
         ensure_private_dataset(args.output_dataset)
 
-    import pyarrow as pa
-    from saturate import Auto, Engine, Fixed, dataset_rows, pump
-
-    if args.id_column is None:
-        ids = "index"
-    elif args.id_column in ("index", "content"):
-        # saturate reads these two names as id strategies, so a column with one of them
-        # needs a callable. It returns the raw value, so saturate still refuses a null id.
-        def ids(example):
-            return example[args.id_column]
-    else:
-        ids = args.id_column
+    from saturate import Auto, Engine, Fixed, ParquetSink, dataset_rows, pump
 
     rows = dataset_rows(
         args.input_dataset, config=args.config, split=args.split,
-        columns=[args.image_column], ids=ids, limit=args.limit,
+        columns=[args.image_column],
+        ids=("column", args.id_column) if args.id_column is not None else "index",
+        limit=args.limit,
     )
 
-    # Declared, so a part holding only error rows has the same columns as the rest
-    # (datasets.load_dataset reads every part with one schema).
-    schema = pa.schema([
-        ("id", pa.string()), ("error", pa.string()), ("markdown", pa.string()), ("raw", pa.string()),
-        ("finish_reason", pa.string()), ("layout_blocks", pa.string()), ("model", pa.string()),
-        ("prompt_tokens", pa.int64()), ("completion_tokens", pa.int64()),
-    ])  # fmt: skip
+    schema = {
+        "markdown": str,
+        "raw": str,
+        "finish_reason": str,
+        "layout_blocks": str,
+        "model": str,
+        "prompt_tokens": int,
+        "completion_tokens": int,
+    }
 
     # Pages that hit --max-tokens, kept on local disk for the repair pass: those truncated
     # in this run (stashed in parse) and those saved as truncated by an earlier, interrupted
@@ -536,13 +525,14 @@ def main():
         print(f"server: --api-server-count {SERVING['api_servers']} ({cores} CPU cores)", file=sys.stderr)
 
     output = f"hf://datasets/{args.output_dataset}/data"
+    sink = ParquetSink(output, schema=schema)
     repair_stats = None
     with contextlib.ExitStack() as stack:
         enter_compile_cache(stack, os.environ.get("UV_SCRIPTS_COMPILE_CACHE", ""), args.model, SERVING["image"])
         with Engine(args.model, engine="vllm", extra_args=extra) as endpoint:
             stats = pump(with_ids(rows) if repair_dir else rows, to_request, make_parse(bool(repair_dir)),
-                         endpoint, output, window=window, prepare_workers=workers,
-                         retry_errors=args.retry_errors, schema=schema)
+                         endpoint, sink, window=window, prepare_workers=workers,
+                         retry_errors=args.retry_errors)
             print("LIGHTON_OCR3_SATURATE " + stats.to_json(), flush=True)
 
             if repair_dir and truncated:
@@ -558,9 +548,9 @@ def main():
                     return chat_request(args.model, row["png"], args.mode, args.repair_max_tokens,
                                         SERVING["repair_temperature"], args.top_p)
 
+                repair_sink = ParquetSink(f"hf://datasets/{args.output_dataset}/repair", schema=schema)
                 repair_stats = pump(repair_rows(), repair_request, make_parse(False), endpoint,
-                                    f"hf://datasets/{args.output_dataset}/repair", window=window,
-                                    retry_errors=args.retry_errors, schema=schema)
+                                    repair_sink, window=window, retry_errors=args.retry_errors)
                 print("LIGHTON_OCR3_SATURATE_REPAIR " + repair_stats.to_json(), flush=True)
 
     write_card(args)
