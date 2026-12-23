@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "saturate[hf]==0.3.7",
+#     "saturate[hf]==0.5.0",
 #     "huggingface-hub>=1.20",
 # ]
 #
@@ -47,13 +47,12 @@ LONG TEXTS: each text is cut at the model's own maximum length, which the server
 is lowered to it. generate-embeddings.py cuts at 512 tokens by default. The cut is logged and
 written to the dataset card.
 
-OUTPUT: one record per input row, with `id`, the text column, the embedding column, `model`,
-`prompt_tokens` and `error`. A row that failed has a message in `error` and no embedding.
-Run the same command again to resume: rows already written are skipped. Add --retry-errors to
-try the failed rows again. A retry adds a second record for the row and keeps the old error
-record, so after a --retry-errors run drop the records that have an `error`, or read the
-output with `saturate.read_output`, which keeps one record per id (a success over an earlier
-error).
+OUTPUT: `data/part-*.parquet` holds clean successful rows (`id`, the text column, the
+embedding column, `model`, `prompt_tokens` — no `error` column), while any failed rows are
+recorded in `__saturate/errors/*.jsonl` (inspect with `saturate.read_errors`). Run the same
+command again to resume: rows already written are skipped. Add --retry-errors to retry failed
+rows; successful retries heal prior errors cleanly (`saturate.read_output` returns successes
+only, and `datasets.load_dataset(<output>, data_dir="data")` loads clean successes directly).
 """
 import argparse
 import contextlib
@@ -195,7 +194,7 @@ def write_card(args, prefix, prefix_source, dimension, max_tokens, stats):
         f"- Prompt prepended ({side} side): {prefix_line}\n"
         f"- Texts cut at {max_tokens} tokens\n"
         f"- Rows in the last run: {stats.rows_processed} embedded, {stats.rows_failed} failed{earlier}. "
-        f"A failed row has a message in `error`.\n\n"
+        f"Any failures are recorded in `__saturate/errors/` (read with `saturate.read_errors`).\n\n"
         f"## Reproduction\n\n"
         f"{origin} with the [`generate-embeddings-saturate.py`]({SCRIPT_URL}) recipe "
         f"from [uv-scripts](https://huggingface.co/uv-scripts). Run it yourself:\n\n"
@@ -231,7 +230,7 @@ def main():
 
     import pyarrow as pa
     from huggingface_hub import HfApi
-    from saturate import Engine, dataset_rows, pump
+    from saturate import Engine, ParquetSink, dataset_rows, pump
 
     api = HfApi()
     if args.private:
@@ -252,22 +251,14 @@ def main():
     prefix, prefix_source = choose_prefix(args)
     print(f"Prompt prefix: {prefix!r} ({prefix_source})", file=sys.stderr)
 
-    if args.id_column is None:
-        ids = "index"
-    elif args.id_column in ("index", "content"):
-        # saturate reads these two names as id strategies, so a column with one of them
-        # needs a callable. It returns the raw value, so saturate still refuses a null id.
-        def ids(example):
-            return example[args.id_column]
-    else:
-        ids = args.id_column
-
     api.create_repo(args.output_dataset, repo_type="dataset", private=args.private, exist_ok=True)
     if args.private and api.dataset_info(args.output_dataset).private is not True:
         sys.exit(f"Cannot confirm {args.output_dataset} is private; choose another output repo.")
     rows = dataset_rows(
         args.input_dataset, config=args.config, split=args.split,
-        columns=[args.column], ids=ids, limit=args.max_samples,
+        columns=[args.column],
+        ids=("column", args.id_column) if args.id_column is not None else "index",
+        limit=args.max_samples,
     )
 
     cut = {"max_tokens": None}  # set once the server reports the model's maximum
@@ -279,11 +270,15 @@ def main():
             "truncate_prompt_tokens": cut["max_tokens"],
         }
 
-    # Declared, so a part holding only error rows has the same columns as the rest.
-    schema = pa.schema([
-        ("id", pa.string()), ("error", pa.string()), (args.column, pa.string()),
-        (args.output_column, pa.list_(pa.float32())), ("model", pa.string()), ("prompt_tokens", pa.int64()),
-    ])  # fmt: skip
+    sink = ParquetSink(
+        f"hf://datasets/{args.output_dataset}/data",
+        schema={
+            args.column: str,
+            args.output_column: pa.list_(pa.float32()),
+            "model": str,
+            "prompt_tokens": int,
+        },
+    )
     def parse(row, body):
         return {
             args.column: row[args.column],
@@ -319,8 +314,8 @@ def main():
             dimension = embedding_dimension(endpoint, args.model)
             started = time.monotonic()
             stats = pump(
-                rows, to_request, parse, endpoint, f"hf://datasets/{args.output_dataset}/data",
-                route="/embeddings", retry_errors=args.retry_errors, schema=schema,
+                rows, to_request, parse, endpoint, sink,
+                route="/embeddings", retry_errors=args.retry_errors,
             )
             elapsed = time.monotonic() - started
 
